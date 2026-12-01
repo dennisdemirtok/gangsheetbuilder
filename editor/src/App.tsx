@@ -308,6 +308,9 @@ function MobileShell({
   const designs = groupImages(images).length;
   const total = getSheetsTotalPrice(sheets, prices, sheetSize, filmType, activeSheetIndex, images.length);
   const errors = stats.issues.filter((i) => i.severity === "error").length;
+  // A warning is not "ready for print": a sheet of phone screenshots said so
+  // in green.
+  const warnings = stats.issues.length - errors;
   const metres = (sheetSize.heightMm / 1000).toLocaleString("sv-SE", { maximumFractionDigits: 1 });
   const selected = images.find((i) => i.id === selectedImageId) ?? null;
   // "Text" is always a new text. With a text picked it used to open that
@@ -402,8 +405,14 @@ function MobileShell({
                   {metres} m · {totalText(total, sheets, activeSheetIndex, images.length)}
                 </span>
                 {designs > 0 && (
-                  <span style={{ fontSize: 12, fontWeight: 600, color: errors ? theme.danger : theme.success }}>
-                    {errors ? `${errors} att åtgärda` : "Redo för tryck"}
+                  <span
+                    style={{
+                      fontSize: 12,
+                      fontWeight: 600,
+                      color: errors ? theme.danger : warnings ? theme.warning : theme.success,
+                    }}
+                  >
+                    {errors ? `${errors} att åtgärda` : warnings ? `${warnings} att kolla` : "Redo för tryck"}
                   </span>
                 )}
               </span>

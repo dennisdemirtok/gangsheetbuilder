@@ -20,6 +20,7 @@ import {
 import { pxToMm } from "../lib/constants";
 import prisma from "../db.server";
 import { isOrderedSheet } from "../lib/ordered-sheet.server";
+import { isPhoneScreenshot, screenshotWarning } from "../lib/screenshot";
 import { v4 as uuidv4 } from "uuid";
 
 /** The sheet a new upload is linked to: the one named, unless it is already ordered. */
@@ -231,6 +232,11 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       warnings.push(
         `${filename}: Texten i din SVG är inte konverterad till konturer — typsnittet kan bli fel. Konvertera texten till konturer (Create outlines) och ladda upp igen.`,
       );
+    }
+
+    // The whole phone screen prints, clock and search bar too.
+    if (measured && !convertedFromVector && isPhoneScreenshot(metadata.width, metadata.height)) {
+      warnings.push(screenshotWarning(filename));
     }
 
     return json({

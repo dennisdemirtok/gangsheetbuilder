@@ -39,6 +39,7 @@ import { cutJobCount, jobSize, noteProperties, printLabel, type LineProperty } f
 import { orderStatusOf } from "../lib/order-list.server";
 import { normalizePhone } from "../lib/phone";
 import { isVectorFormat, liveTextFonts, storeJobFile } from "../lib/job-file.server";
+import { isPhoneScreenshot } from "../lib/screenshot";
 import { saveBlob } from "../lib/save-file";
 import { saveUrl } from "../lib/save-file";
 import {
@@ -90,7 +91,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     orderBy: { createdAt: "asc" },
     include: {
       exports: { orderBy: { createdAt: "desc" }, take: 1 },
-      images: { select: { dpiX: true, originalFilename: true, originalUrl: true, widthPx: true, displayWidth: true } },
+      images: { select: { dpiX: true, originalFilename: true, originalUrl: true, widthPx: true, heightPx: true, displayWidth: true } },
       _count: { select: { images: true } },
     },
   });
@@ -223,6 +224,10 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
         props: noteProperties((job.lineProperties as LineProperty[] | null) || []),
         previewUrl: previews[i],
         liveTextFonts: liveText[i],
+        // A phone screenshot prints the whole screen: clock, search bar.
+        screenshots: [
+          ...new Set(job.images.filter((img) => isPhoneScreenshot(img.widthPx, img.heightPx)).map((img) => img.originalFilename)),
+        ],
         hasFile: Boolean(file),
         vector,
         cutJob: job.kind === "cut",
@@ -1019,6 +1024,7 @@ export default function OrderDetailPage() {
                           <Badge tone={job.cut ? "info" : undefined}>{job.label}</Badge>
                           {job.filmType !== "standard" && <Badge>{job.filmType}</Badge>}
                           {job.liveTextFonts && <Badge tone="warning">SVG text not outlined</Badge>}
+                          {job.screenshots.length > 0 && <Badge tone="warning">Phone screenshot</Badge>}
                         </InlineStack>
                         <Text as="p" variant="bodyMd" fontWeight="semibold">
                           {job.size}
@@ -1062,6 +1068,14 @@ export default function OrderDetailPage() {
                             {job.liveTextFonts.length > 0 ? ` in ${job.liveTextFonts.join(", ")}` : ""}: it prints in a
                             stand-in font, sometimes as symbols. Check the preview, or ask the customer for the text as
                             outlines.
+                          </Text>
+                        )}
+                        {job.screenshots.length > 0 && (
+                          <Text as="p" variant="bodySm" tone="caution">
+                            {job.screenshots.length === 1 ? "A design is" : `${job.screenshots.length} designs are`} the
+                            size of a phone screen ({job.screenshots.slice(0, 3).join(", ")}
+                            {job.screenshots.length > 3 ? ", …" : ""}): if it is a screenshot, the clock and search bar
+                            print too. Check the preview before sending to the print shop.
                           </Text>
                         )}
                         {job.missingFile && (

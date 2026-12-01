@@ -17,6 +17,7 @@ import { freeCapacityFor, imageBbox } from "../../utils/layout";
 import { removeBg, getAppProxyUrl, sharpenDesign, type SharpenedDesign } from "../../services/api";
 import { theme } from "../../styles/theme";
 import { useSheetStats } from "../../utils/sheetStats";
+import { isPhoneScreenshot } from "../../utils/screenshot";
 import { showToast } from "../../utils/toast";
 import { NumberInput } from "../Fields/NumberInput";
 import { AddSizeForm, ADD_SIZE_LABEL } from "./AddSize";
@@ -463,6 +464,13 @@ function GroupItem({
             ? "⚠ Ligger ovanpå ett annat motiv"
             : "⚠ Ligger utanför tryckytan"}
           . Klicka på "Ordna om arket".
+        </p>
+      )}
+
+      {!vector && !image.text && isPhoneScreenshot(image.widthPx, image.heightPx) && (
+        <p style={S.rowAlert}>
+          ⚠ Ser ut som en skärmdump från mobilen. Hela skärmen trycks med, även klockan och sökfältet. Beskär bilden i
+          mobilen och ladda upp den igen.
         </p>
       )}
 

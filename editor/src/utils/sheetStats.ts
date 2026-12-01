@@ -11,9 +11,10 @@ import {
   utilization,
 } from "./layout";
 import { calculateDisplayDpi, getDpiLevel, isVectorDesign } from "./units";
+import { isPhoneScreenshot, screenshotWarning } from "./screenshot";
 
 export interface SheetIssue {
-  kind: "overlap" | "touching" | "outside" | "lowDpi";
+  kind: "overlap" | "touching" | "outside" | "lowDpi" | "screenshot";
   severity: "error" | "warning";
   message: string;
   imageIds: string[];
@@ -55,6 +56,17 @@ export function computeSheetStats(
     const entry = lowDpiGroups.get(key);
     if (entry) entry.ids.push(img.id);
     else lowDpiGroups.set(key, { dpi, name: img.filename, ids: [img.id] });
+  }
+
+  // Phone screenshots print the whole screen around the motif. One
+  // warning for all of them: a sheet of seven is one thing to fix.
+  const screenshotGroups = new Map<string, { name: string; ids: string[] }>();
+  for (const img of placed) {
+    if (img.text || isVectorDesign(img) || !isPhoneScreenshot(img.widthPx, img.heightPx)) continue;
+    const key = groupKey(img);
+    const entry = screenshotGroups.get(key);
+    if (entry) entry.ids.push(img.id);
+    else screenshotGroups.set(key, { name: img.filename, ids: [img.id] });
   }
 
   const area = printableArea(sheetSize);
@@ -101,6 +113,20 @@ export function computeSheetStats(
       severity: "warning",
       message: `"${entry.name}" är ${entry.dpi} DPI i vald storlek och blir suddig i tryck.`,
       imageIds: entry.ids,
+    });
+  }
+
+  if (screenshotGroups.size > 0) {
+    const groups = [...screenshotGroups.values()];
+    issues.push({
+      kind: "screenshot",
+      severity: "warning",
+      message:
+        groups.length === 1
+          ? screenshotWarning(`"${groups[0].name}"`)
+          : `${groups.length} bilder ser ut som skärmdumpar från mobilen. Allt som syns på skärmen trycks med, även klockan och sökfältet. ` +
+            "Beskär dem i mobilen så att bara motivet är kvar och ladda upp dem igen.",
+      imageIds: groups.flatMap((g) => g.ids),
     });
   }
 

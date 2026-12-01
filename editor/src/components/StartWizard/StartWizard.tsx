@@ -17,6 +17,7 @@ import { useIsMobile } from "../../utils/useIsMobile";
 import { MAX_SHEET_MM, SHEET_SIZES, SHEET_WIDTH_MM, sheetForHeight, smallestSheetFor } from "../../config/sheets";
 import { theme } from "../../styles/theme";
 import { showToast } from "../../utils/toast";
+import { isPhoneScreenshot } from "../../utils/screenshot";
 
 /**
  * Quantity-first start flow — and the way to add many designs later.
@@ -725,6 +726,8 @@ function DraftRow({
   // the file, as well as in the toast.
   const liveText = draft.status === "ready" && draft.uploaded?.liveText;
   const fonts = draft.uploaded?.liveTextFonts?.join(", ");
+  // The whole phone screen would print around the motif.
+  const screenshot = draft.status === "ready" && !draft.vector && isPhoneScreenshot(draft.widthPx, draft.heightPx);
   // Largest width that still prints sharp, for a one-click fix.
   const sharpCm = Math.floor((draft.widthPx / DPI_THRESHOLDS.good) * 2.54 * 2) / 2;
 
@@ -874,6 +877,12 @@ function DraftRow({
               <p style={S.warn}>
                 ⚠ Texten i din SVG är inte konverterad till konturer — typsnittet{fonts ? ` (${fonts})` : ""} kan bli fel.
                 Konvertera texten till konturer (Create outlines) och ladda upp igen.
+              </p>
+            )}
+            {screenshot && (
+              <p style={S.warn}>
+                ⚠ Det här ser ut som en skärmdump från mobilen. Allt som syns på skärmen trycks med, även klockan och
+                sökfältet. Beskär bilden i mobilen så att bara motivet är kvar och ladda upp den igen.
               </p>
             )}
             {offerBg && (

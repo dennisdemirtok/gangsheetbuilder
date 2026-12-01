@@ -15,6 +15,7 @@ import {
 } from "../../utils/units";
 import { freeCapacityFor, imageBbox } from "../../utils/layout";
 import { useSheetStats } from "../../utils/sheetStats";
+import { isPhoneScreenshot } from "../../utils/screenshot";
 import { showToast } from "../../utils/toast";
 import { theme } from "../../styles/theme";
 import {
@@ -59,7 +60,10 @@ export function MobileRoster() {
               ? "Ligger på ett annat motiv. Tryck på Ordna arket."
               : group.members.some((m) => stats.outsideIds.has(m.id))
                 ? "Ligger utanför tryckytan. Tryck på Ordna arket."
-                : null
+                : !group.master.text && !isVectorDesign(group.master) &&
+                    isPhoneScreenshot(group.master.widthPx, group.master.heightPx)
+                  ? "Ser ut som en skärmdump från mobilen. Hela skärmen trycks med, även klockan och sökfältet. Beskär bilden i mobilen och ladda upp den igen."
+                  : null
           }
           editing={editing === group.groupId}
           onEditing={(on) => setEditing(on ? group.groupId : null)}
