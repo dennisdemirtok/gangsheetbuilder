@@ -15,8 +15,9 @@
  * upload to 2026-12-01 the rule below found screenshots only, bar one
  * wallpaper made at iPhone size.
  *
- * Mirrors app/lib/screenshot.ts (upload warning, order page badge) —
- * change both.
+ * Mirrors app/lib/screenshot.ts (upload warning, order page badge) and the
+ * theme's blocks/custom-motif-upload.liquid (By Size pages) — change all
+ * three.
  */
 
 /** Screen sizes in pixels, short side × long side. */
