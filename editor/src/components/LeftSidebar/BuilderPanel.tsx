@@ -92,6 +92,12 @@ function GapSetting() {
           </button>
         ))}
       </div>
+      {gapMm === 0 && (
+        <p style={{ margin: "6px 0 0", fontSize: theme.fontSize.labelMd, color: theme.textDim, lineHeight: 1.4 }}>
+          Motiven ligger kant i kant, utan plats att klippa i. Passar när motiven
+          redan har luft runt sig, till exempel två 29 cm bredvid varandra.
+        </p>
+      )}
     </div>
   );
 }

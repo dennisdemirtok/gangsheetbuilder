@@ -4,6 +4,7 @@ import { writeFile, readFile, unlink, mkdtemp } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
 import { SHEET_WIDTH_MM } from "./constants";
+import { EDGE_SLACK_MM, fitOverlay } from "./placement";
 
 export interface ImageMetadata {
   width: number;
@@ -767,13 +768,18 @@ export async function compositeGangSheet(
     const bboxW = meta.width || 0;
     const bboxH = meta.height || 0;
 
-    // sharp cannot composite overlays outside the canvas — skip and warn.
-    if (
-      left < 0 ||
-      top < 0 ||
-      left + bboxW > canvasWidthPx ||
-      top + bboxH > canvasHeightPx
-    ) {
+    // sharp cannot composite overlays outside the canvas. A copy on the
+    // film edge (no margin) is nudged inside; one well outside is skipped.
+    const fit = fitOverlay(
+      left,
+      top,
+      bboxW,
+      bboxH,
+      canvasWidthPx,
+      canvasHeightPx,
+      Math.round((EDGE_SLACK_MM / 25.4) * 300),
+    );
+    if (!fit) {
       console.warn(
         `[export] Skipping copy outside canvas: left=${left}, top=${top}, bbox=${bboxW}x${bboxH}, canvas=${canvasWidthPx}x${canvasHeightPx}`,
       );
@@ -781,9 +787,11 @@ export async function compositeGangSheet(
     }
 
     compositeInputs.push({
-      input: processedBuffer,
-      left,
-      top,
+      input: fit.extract
+        ? await sharp(processedBuffer, { limitInputPixels: false }).extract(fit.extract).png().toBuffer()
+        : processedBuffer,
+      left: fit.left,
+      top: fit.top,
       // Overlays keep sharp's 268-megapixel limit otherwise (a ready-made
       // sheet over ~3.3 m); see worker/jobs/export-gang-sheet.ts.
       limitInputPixels: false,

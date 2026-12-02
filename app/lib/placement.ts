@@ -19,12 +19,56 @@
 export const DEFAULT_PLACEMENT_GAP_MM = 5;
 
 /**
- * Safety margin to the film edge in mm. The print shop prints the full
- * 58 cm as long as nothing reaches past it; 5 mm keeps designs clear of the
- * edge (it was 10, which kept two 28 cm prints from sitting side by side).
+ * Margin to the film edge in mm. 0 since 2026-12-02: the print shop's
+ * 58 cm already allows for its own edge, so designs may use the full width
+ * (two 29 cm prints side by side). It was 10, then 5.
  * Mirrored by EDGE_MARGIN_MM in editor/src/utils/layout.ts — change both.
  */
-export const EDGE_MARGIN_MM = 5;
+export const EDGE_MARGIN_MM = 0;
+
+/**
+ * How far (mm) a copy may reach past the film edge and still print. The
+ * editor lets a design touch the edge with 0.5 mm of play for rounding;
+ * with no margin such a copy sits on the canvas edge, and the export used
+ * to drop it whole. It is nudged back inside instead (see fitOverlay).
+ */
+export const EDGE_SLACK_MM = 1;
+
+/**
+ * Where an overlay of w×h px goes on a canvas, all in px. A copy within
+ * `slackPx` of the canvas is nudged back inside, and one a pixel or two
+ * wider than the canvas (rounding) is cut to it via `extract`. Further out
+ * it returns null and the caller skips the copy, as before.
+ */
+export function fitOverlay(
+  left: number,
+  top: number,
+  w: number,
+  h: number,
+  canvasW: number,
+  canvasH: number,
+  slackPx: number,
+): {
+  left: number;
+  top: number;
+  extract: { left: number; top: number; width: number; height: number } | null;
+} | null {
+  if (
+    left < -slackPx ||
+    top < -slackPx ||
+    left + w > canvasW + slackPx ||
+    top + h > canvasH + slackPx
+  ) {
+    return null;
+  }
+  const width = Math.min(w, canvasW);
+  const height = Math.min(h, canvasH);
+  return {
+    left: Math.max(0, Math.min(left, canvasW - width)),
+    top: Math.max(0, Math.min(top, canvasH - height)),
+    extract: width < w || height < h ? { left: 0, top: 0, width, height } : null,
+  };
+}
 
 export interface PlacementImage {
   positionX: number; // mm, top-left of rotated bounding box
@@ -118,7 +162,7 @@ export function computeCopyPlacements(
         rotation === image.rotation
           ? bbox
           : rotatedBoundingBox(image.displayWidth, image.displayHeight, rotation);
-      if (copy.yMm + copyBox.heightMm > sheetHeightMm) {
+      if (copy.yMm + copyBox.heightMm > sheetHeightMm + EDGE_SLACK_MM) {
         skipped++;
         continue;
       }

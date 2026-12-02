@@ -88,7 +88,10 @@ export function packImages(
   // preferred a run that placed fewer copies tighter.
   for (const sorted of strategies) {
     for (const mode of TURN_MODES) {
-      const result = runMaxRects(sorted, innerWidth, innerHeight, gapMm, mode);
+      // Every item carries `gap` to its right and below; the bin is that
+      // much bigger, so the last column and row need no trailing gap (as in
+      // the editor's packer). A 58 cm design could not be combined before.
+      const result = runMaxRects(sorted, innerWidth + gapMm, innerHeight + gapMm, gapMm, mode);
       if (
         !bestResult ||
         left(result) < left(bestResult) ||

@@ -8,14 +8,19 @@
  */
 
 /**
- * Safety margin to the film edge (mm). Not customer-configurable. Was 10:
- * two 28 cm back prints then did not fit side by side on 58 cm film. The
- * print shop prints the full width as long as nothing reaches past it.
+ * Margin to the film edge (mm). Not customer-configurable. 0 since
+ * 2026-12-02: the print shop's 58 cm already allows for its own edge, so
+ * designs may use the full width (two 29 cm prints side by side). It was
+ * 10, then 5. Mirrored by EDGE_MARGIN_MM in app/lib/placement.ts.
  */
-export const EDGE_MARGIN_MM = 5;
+export const EDGE_MARGIN_MM = 0;
 
-/** Gap between neighbouring designs (mm). */
+/**
+ * Gap between neighbouring designs (mm). "none" (0, since 2026-12-02) lets
+ * designs touch, so two 29 cm prints fill the 58 cm film side by side.
+ */
 export const GAP_PRESETS = {
+  none: 0,
   tight: 3,
   normal: 5,
   roomy: 10,
@@ -24,6 +29,7 @@ export const GAP_PRESETS = {
 export type GapPreset = keyof typeof GAP_PRESETS;
 
 export const GAP_PRESET_LABELS: Record<GapPreset, string> = {
+  none: "Ingen",
   tight: "Tight",
   normal: "Normal",
   roomy: "Rymlig",

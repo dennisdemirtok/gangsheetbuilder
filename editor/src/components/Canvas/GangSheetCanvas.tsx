@@ -512,10 +512,10 @@ export function GangSheetCanvas({ hideControls = false }: { hideControls?: boole
       );
     toRemove.forEach((obj) => canvas.remove(obj));
 
-    // Safety margin to the film edge — designs nested into the outer
-    // centimetre are unreliable to print, so show customers the line.
+    // Margin to the film edge, shown as a dashed line. With no margin it
+    // would only trace the sheet's own border.
     const area = printableArea(sheetSize);
-    canvas.add(
+    if (area.x > 0) canvas.add(
       new Rect({
         left: mmToCanvasPx(area.x, scaleFactor),
         top: mmToCanvasPx(area.y, scaleFactor),

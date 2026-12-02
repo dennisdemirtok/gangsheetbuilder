@@ -93,7 +93,10 @@ export function computeSheetStats(
     issues.push({
       kind: "outside",
       severity: "error",
-      message: `${outsideIds.size} motiv ligger utanför det tryckbara området (${EDGE_MARGIN_MM} mm från kanten).`,
+      message:
+        EDGE_MARGIN_MM > 0
+          ? `${outsideIds.size} motiv ligger utanför det tryckbara området (${EDGE_MARGIN_MM} mm från kanten).`
+          : `${outsideIds.size} motiv sticker ut utanför arket.`,
       imageIds: [...outsideIds],
     });
   }

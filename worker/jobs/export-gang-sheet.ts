@@ -6,7 +6,9 @@ import {
 } from "@aws-sdk/client-s3";
 import sharp from "sharp";
 import {
+  EDGE_SLACK_MM,
   computeCopyPlacements,
+  fitOverlay,
   parseStoredPlacements,
   resolveRasterKey,
 } from "../../app/lib/placement";
@@ -306,13 +308,18 @@ export async function exportGangSheetJob(data: ExportJobData): Promise<void> {
       const left = mmToPx(placement.xMm);
       const top = mmToPx(placement.yMm);
 
-      // sharp cannot composite overlays outside the canvas — skip and warn.
-      if (
-        left < 0 ||
-        top < 0 ||
-        left + bboxWidthPx > canvasWidthPx ||
-        top + bboxHeightPx > canvasHeightPx
-      ) {
+      // sharp cannot composite overlays outside the canvas. A copy on the
+      // film edge (no margin) is nudged inside; one well outside is skipped.
+      const fit = fitOverlay(
+        left,
+        top,
+        bboxWidthPx,
+        bboxHeightPx,
+        canvasWidthPx,
+        canvasHeightPx,
+        mmToPx(EDGE_SLACK_MM),
+      );
+      if (!fit) {
         console.warn(
           `[export] Skipping copy outside canvas: left=${left}, top=${top}, bbox=${bboxWidthPx}x${bboxHeightPx}, canvas=${canvasWidthPx}x${canvasHeightPx}`,
         );
@@ -320,9 +327,11 @@ export async function exportGangSheetJob(data: ExportJobData): Promise<void> {
       }
 
       compositeInputs.push({
-        input: processedBuffer,
-        left,
-        top,
+        input: fit.extract
+          ? await sharp(processedBuffer, { limitInputPixels: false }).extract(fit.extract).png().toBuffer()
+          : processedBuffer,
+        left: fit.left,
+        top: fit.top,
         // Each overlay has sharp's own 268-megapixel limit; the canvas's
         // limitInputPixels does not reach it. A ready-made sheet longer
         // than ~3.3 m is one overlay that size: #1108's 6.3 m sheet failed

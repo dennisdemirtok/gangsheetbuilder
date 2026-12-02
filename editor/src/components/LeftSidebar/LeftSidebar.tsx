@@ -212,7 +212,8 @@ function SettingsTab() {
           </div>
           <p style={{ margin: `${theme.space.sm}px 0 0`, fontSize: theme.fontSize.labelMd, color: theme.textDim, lineHeight: theme.lineHeight.normal }}>
             Utrymmet du klipper i mellan motiven. 5 mm räcker för att klippa
-            isär utan att skada grannen.
+            isär utan att skada grannen. Ingen (0 mm) lägger motiven kant i
+            kant, till exempel två 29 cm bredvid varandra.
           </p>
         </div>
 
@@ -224,8 +225,9 @@ function SettingsTab() {
             {EDGE_MARGIN_MM} mm
           </p>
           <p style={{ margin: `${theme.space.xs}px 0 0`, fontSize: theme.fontSize.labelMd, color: theme.textDim, lineHeight: theme.lineHeight.normal }}>
-            Fast värde. Ytterkanten av filmen är opålitlig att trycka på, så
-            inga motiv placeras där.
+            {EDGE_MARGIN_MM > 0
+              ? "Fast värde. Ytterkanten av filmen är opålitlig att trycka på, så inga motiv placeras där."
+              : "Hela bredden, 58 cm, går att trycka. Motiv får ligga ända ut mot kanten, till exempel två 29 cm bredvid varandra."}
           </p>
         </div>
 
