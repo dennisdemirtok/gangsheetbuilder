@@ -35,7 +35,7 @@ import {
   statusInfo,
 } from "../lib/order-status";
 import { orderPayment, syncOrderAddress, withOrderDetails } from "../lib/order-details.server";
-import { cutJobCount, jobSize, noteProperties, printLabel, type LineProperty } from "../lib/print-jobs";
+import { NAMES_NOTE, cutJobCount, jobSize, noteProperties, printLabel, type LineProperty } from "../lib/print-jobs";
 import { orderStatusOf } from "../lib/order-list.server";
 import { normalizePhone } from "../lib/phone";
 import { isVectorFormat, liveTextFonts, storeJobFile } from "../lib/job-file.server";
@@ -238,6 +238,8 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
         heightCm: job.heightMm / 10,
         pieces: job.lineQuantity ?? 1,
         combinedFrom: combined.get(job.id) ?? null,
+        // Namn och Siffror: the print shop cuts every piece, even on a combined sheet.
+        namesSheet: ((job.lineProperties as LineProperty[] | null) || []).some((p) => p.name === NAMES_NOTE),
         fileMeta: file
           ? `${file.format.toUpperCase()}${file.fileSizeBytes ? ` ${(file.fileSizeBytes / 1024 / 1024).toFixed(1)} MB` : ""}`
           : null,
@@ -1091,7 +1093,8 @@ export default function OrderDetailPage() {
                         ))}
                         {job.combinedFrom && (
                           <Text as="p" variant="bodySm" tone="subdued">
-                            Combined from {cutJobCount(job.combinedFrom.count)} ({job.combinedFrom.pieces} motifs). The customer cuts them out.
+                            Combined from {cutJobCount(job.combinedFrom.count)} ({job.combinedFrom.pieces} motifs).{" "}
+                            {job.namesSheet ? "The print shop cuts out each piece." : "The customer cuts them out."}
                           </Text>
                         )}
                       </BlockStack>

@@ -1,7 +1,6 @@
 import { renderTextAtHeight, type TextSpec } from "../utils/textRender";
 import { buildPlacementsPayload, ensureGangSheet, prepareForCart, saveGangSheet, uploadImage } from "../services/api";
-import { packSheet } from "../utils/packing";
-import { EDGE_MARGIN_MM } from "../utils/layout";
+import { INK_GAP_MM, layoutRows, rowSheetHeightMm, textPadMm } from "../utils/rowLayout";
 import type { Price } from "./data";
 
 /**
@@ -17,7 +16,6 @@ import type { Price } from "./data";
 
 const SHEET_WIDTH_MM = 580;
 const SHEET_MAX_MM = 10000;
-const GAP_MM = 4;
 
 /**
  * A piece for the sheet: a logo (the club's or the customer's file, printed
@@ -38,6 +36,20 @@ export interface Piece {
   text?: { spec: TextSpec; heightCm: number };
   /** The drawn file's name before the label: "siffra" for a back figure, else "nummer". */
   fileStem?: string;
+}
+
+/** One row group per logo; drawn numbers by kind and height. */
+function groupOf(p: Piece): string {
+  return p.text ? `${p.fileStem ?? "nummer"}|${p.text.heightCm}` : `logo|${p.key}`;
+}
+
+function rankOf(p: Piece): number {
+  if (!p.text) return 0;
+  return p.fileStem === "siffra" ? 2 : 1;
+}
+
+function valueOf(p: Piece): number {
+  return p.text && /^\d+$/.test(p.label) ? parseInt(p.label, 10) : 0;
 }
 
 async function drawText(piece: Piece): Promise<{ file: File; mmPerPx: number }> {
@@ -134,19 +146,26 @@ export async function orderTeam(
     await Promise.all(Array.from({ length: Math.min(3, printed.length) }, worker));
 
     onProgress({ step: "sheet", done, total: printed.length });
-    const copies = printed.flatMap((p) => Array.from({ length: p.count }, (_, i) => ({ p, id: `${p.key}#${i}` })));
-    const fit = packSheet(
+    // Rows the print shop can cut along (rowLayout): each logo, then the
+    // front numbers, then the back figures, numbers and figures counting up.
+    const copies = [...printed]
+      .map((p, i) => ({ p, i }))
+      .sort((a, b) => rankOf(a.p) - rankOf(b.p) || (a.p.text?.heightCm ?? 0) - (b.p.text?.heightCm ?? 0) || valueOf(a.p) - valueOf(b.p) || a.i - b.i)
+      .flatMap(({ p }) => Array.from({ length: p.count }, (_, i) => ({ p, id: `${p.key}#${i}` })));
+    const fit = layoutRows(
       copies.map((c) => {
         const u = uploaded.get(c.p.key)!;
-        return { id: c.id, w: u.widthMm, h: u.heightMm, rotatable: true };
+        const padMm = c.p.text ? textPadMm(u.heightMm, c.p.text.heightCm * 10) : 0;
+        // Front numbers ("12", "13") a quarter of their height apart, more than between their digits.
+        const inkGapMm = c.p.text && c.p.fileStem !== "siffra" ? Math.max(INK_GAP_MM, (c.p.text.heightCm * 10) / 4) : INK_GAP_MM;
+        return { id: c.id, group: groupOf(c.p), w: u.widthMm, h: u.heightMm, padMm, inkGapMm };
       }),
       { widthMm: SHEET_WIDTH_MM, heightMm: SHEET_MAX_MM },
-      GAP_MM,
     );
     if (fit.placements.size < copies.length) {
       throw new Error("Allt får inte plats på ett ark (10 m). Dela upp beställningen i två.");
     }
-    const heightMm = Math.min(SHEET_MAX_MM, Math.ceil((fit.bottomMm + EDGE_MARGIN_MM) / 100) * 100);
+    const heightMm = rowSheetHeightMm(fit.bottomMm, SHEET_MAX_MM);
     const images = copies.map((c) => {
       const u = uploaded.get(c.p.key)!;
       const at = fit.placements.get(c.id)!;
@@ -160,7 +179,7 @@ export async function orderTeam(
         rotation: at.rotated ? 90 : 0,
         flipX: false,
         flipY: false,
-        marginMm: GAP_MM,
+        marginMm: INK_GAP_MM,
         bgRemovedUrl: undefined,
       };
     });

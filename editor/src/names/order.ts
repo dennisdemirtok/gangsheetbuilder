@@ -1,7 +1,6 @@
 import { measureTextAtHeight, renderTextAtHeight, type TextSpec } from "../utils/textRender";
 import { buildPlacementsPayload, ensureGangSheet, prepareForCart, saveGangSheet, uploadImage } from "../services/api";
-import { packSheet } from "../utils/packing";
-import { EDGE_MARGIN_MM } from "../utils/layout";
+import { INK_EDGE_MM, INK_GAP_MM, layoutRows, rowSheetHeightMm, textPadMm } from "../utils/rowLayout";
 import { priceKey, type PieceKind, type Price, type PriceList } from "./pricing";
 import { INITIALS_CM, colorLabel, specFor, styleById, type Look } from "./catalog";
 import { rowInitials, type Row } from "./roster";
@@ -19,7 +18,6 @@ import { rowInitials, type Row } from "./roster";
 
 const SHEET_WIDTH_MM = 580;
 const SHEET_MAX_MM = 10000;
-const GAP_MM = 4;
 
 export interface Graphic {
   key: string;
@@ -117,7 +115,8 @@ export async function planGraphics(rows: Row[], look: Look, prices: PriceList, p
       widthMm: size.widthMm,
       heightMm: size.heightMm,
       price: prices.get(priceKey(g.kind, g.heightCm)) ?? null,
-      tooWide: Math.min(size.widthMm, size.heightMm) > SHEET_WIDTH_MM - 2 * EDGE_MARGIN_MM,
+      // Pieces stay upright on the sheet (rowLayout), so the width decides.
+      tooWide: size.widthMm - 2 * textPadMm(size.heightMm, g.heightCm * 10) > SHEET_WIDTH_MM - 2 * INK_EDGE_MM,
     });
   }
   return out;
@@ -209,6 +208,32 @@ export interface CartLine {
   properties?: Record<string, string>;
 }
 
+/** Rows on the sheet: one kind and size per group (rowLayout). */
+function groupOf(g: Graphic): string {
+  return `${g.fileStem ?? g.kind}|${g.heightCm}`;
+}
+
+function groupRank(g: Graphic): number {
+  if (g.fileStem === "siffra") return 3;
+  return { name: 0, initials: 1, number: 2 }[g.kind] ?? 4;
+}
+
+/**
+ * Film between two pieces side by side: half the letter height for names
+ * and initials (more than a word space), a quarter for printed numbers
+ * (more than between their digits), the minimum for a single figure.
+ */
+function inkGapOf(g: Graphic): number {
+  const h = g.heightCm * 10;
+  if (g.fileStem === "siffra") return INK_GAP_MM;
+  return Math.max(INK_GAP_MM, g.kind === "number" ? h / 4 : h / 2);
+}
+
+/** A number or figure by its value, so they count up; anything else keeps its place. */
+function numberOf(g: Graphic): number {
+  return g.kind === "number" && /^\d+$/.test(g.text) ? parseInt(g.text, 10) : 0;
+}
+
 /**
  * Draw, upload, lay out and add to the cart. A list too big for one 10 m
  * sheet continues on another; each sheet gets its own cart lines. Logos
@@ -225,7 +250,12 @@ export async function orderGraphics(
   const priced = graphics.filter((g) => g.price && !g.tooWide);
   const logos = (extra.logos ?? []).filter((l) => l.count > 0);
   const session = sessionId();
-  const copies = priced.flatMap((g) => Array.from({ length: g.count }, (_, i) => ({ g, id: `${g.key}#${i}` })));
+  // In the order the sheet shows them: names, initials, numbers, back
+  // figures, each size together, numbers and figures counting up.
+  const copies = [...priced]
+    .map((g, i) => ({ g, i }))
+    .sort((a, b) => groupRank(a.g) - groupRank(b.g) || a.g.heightCm - b.g.heightCm || numberOf(a.g) - numberOf(b.g) || a.i - b.i)
+    .flatMap(({ g }) => Array.from({ length: g.count }, (_, i) => ({ g, id: `${g.key}#${i}` })));
   const totalUploads = priced.length + logos.length;
   let uploadsDone = 0;
 
@@ -257,13 +287,12 @@ export async function orderGraphics(
 
     // Lay the remaining pieces out with their print sizes (known after the
     // first upload; measured sizes are within a pixel of them).
-    const fit = packSheet(
+    const fit = layoutRows(
       [
-        ...logoCopies.map((c) => ({ id: c.id, w: logoSizes.get(c.l.key)!.widthMm, h: logoSizes.get(c.l.key)!.heightMm, rotatable: true })),
-        ...left.map((c) => ({ id: c.id, w: c.g.widthMm, h: c.g.heightMm, rotatable: true })),
+        ...logoCopies.map((c) => ({ id: c.id, group: `logo|${c.l.key}`, w: logoSizes.get(c.l.key)!.widthMm, h: logoSizes.get(c.l.key)!.heightMm })),
+        ...left.map((c) => ({ id: c.id, group: groupOf(c.g), w: c.g.widthMm, h: c.g.heightMm, padMm: textPadMm(c.g.heightMm, c.g.heightCm * 10), inkGapMm: inkGapOf(c.g) })),
       ],
       { widthMm: SHEET_WIDTH_MM, heightMm: SHEET_MAX_MM },
-      GAP_MM,
     );
     if (logoCopies.some((c) => !fit.placements.has(c.id))) throw new Error("Sponsorloggorna får inte plats på ett ark (10 m). Dela upp beställningen i två.");
     const onSheet = left.filter((c) => fit.placements.has(c.id));
@@ -299,22 +328,21 @@ export async function orderGraphics(
 
     // Lay out again with the exact uploaded sizes.
     onProgress({ step: "sheet", done: uploadsDone, total: totalUploads });
-    const exact = packSheet(
+    const exact = layoutRows(
       [
-        ...logoCopies.map((c) => ({ id: c.id, w: logoSizes.get(c.l.key)!.widthMm, h: logoSizes.get(c.l.key)!.heightMm, rotatable: true })),
+        ...logoCopies.map((c) => ({ id: c.id, group: `logo|${c.l.key}`, w: logoSizes.get(c.l.key)!.widthMm, h: logoSizes.get(c.l.key)!.heightMm })),
         ...onSheet.map((c) => {
           const u = uploaded.get(c.g.key)!;
-          return { id: c.id, w: u.widthMm, h: u.heightMm, rotatable: true };
+          return { id: c.id, group: groupOf(c.g), w: u.widthMm, h: u.heightMm, padMm: textPadMm(u.heightMm, c.g.heightCm * 10), inkGapMm: inkGapOf(c.g) };
         }),
       ],
       { widthMm: SHEET_WIDTH_MM, heightMm: SHEET_MAX_MM },
-      GAP_MM,
     );
     if (logoCopies.some((c) => !exact.placements.has(c.id))) throw new Error("Sponsorloggorna får inte plats på ett ark (10 m). Dela upp beställningen i två.");
     const placed = onSheet.filter((c) => exact.placements.has(c.id));
     // Anything the exact sizes pushed off this sheet goes on the next one.
     left = [...onSheet.filter((c) => !exact.placements.has(c.id)), ...left];
-    const heightMm = Math.min(SHEET_MAX_MM, Math.ceil((exact.bottomMm + EDGE_MARGIN_MM) / 100) * 100);
+    const heightMm = rowSheetHeightMm(exact.bottomMm, SHEET_MAX_MM);
 
     const images = [
       ...logoCopies.map((c) => ({ id: c.id, u: logoSizes.get(c.l.key)! })),
@@ -331,7 +359,7 @@ export async function orderGraphics(
         rotation: p.rotated ? 90 : 0,
         flipX: false,
         flipY: false,
-        marginMm: GAP_MM,
+        marginMm: INK_GAP_MM,
         bgRemovedUrl: undefined,
       };
     });
