@@ -25,7 +25,7 @@ import { fileFromUrl, orderTeam, type CartLine, type OrderProgress, type Piece }
  * 2. The club, if any: partner clubs (listed only with their written OK)
  *    have their logo saved, a club's own page preselects it, and any other
  *    club uploads its logo and confirms it may be printed.
- * 3. The digits 0-9, white or black from the shop's own stock: filled in
+ * 3. The back figures 0-9, white or black, printed one by one: filled in
  *    from the number of players (1-15 needs eight ones) or the team's own
  *    numbers, then adjustable one by one.
  * 4. Sponsor logos, as many as the team has.
@@ -271,12 +271,21 @@ export function TeamBuilder({ data }: { data: TeamData }) {
       const pieces: Piece[] = [];
       const common = { Lag: club?.name || ownName.trim() || "" };
       const team = common.Lag ? common : {};
-      // The digits come from stock: a cart line per figure, so Shopify
-      // counts the stock down.
-      const digitLines: CartLine[] = [];
+      // The figures are printed on the sheet with the logos (there is no
+      // stock), still sold per figure: a cart line per figure variant.
       orderDigits.forEach((count, d) => {
         const v = stockDigit(d);
-        if (count && v) digitLines.push({ variantId: v.variantId, quantity: count, properties: { ...team } });
+        if (!count || !v) return;
+        pieces.push({
+          key: `digit|${style.id}|${heightCm}|${d}`,
+          line: `digit|${d}`,
+          label: String(d),
+          fileStem: "siffra",
+          count,
+          price: v,
+          text: { spec: { text: String(d), fontId: style.fontId, color: ink, outline: 0, outlineColor: "#111111", align: "center" }, heightCm },
+          properties: { ...team, Siffra: String(d), Stil: `${style.label} ${heightCm} cm, ${inkLabel}`, Placering: "Rygg" },
+        });
       });
       if (hasLogo && logoQty) {
         const p = logoPrice(logoWidthCm)!;
@@ -333,7 +342,6 @@ export function TeamBuilder({ data }: { data: TeamData }) {
       const plain: CartLine[] = sizes
         .map((s) => ({ variantId: variantFor(s)?.id ?? "", quantity: qty[s] || 0, properties: { ...team } }))
         .filter((s) => s.variantId && s.quantity > 0);
-      plain.push(...digitLines);
       if (withPress && data.press) plain.push({ variantId: data.press.variantId, quantity: 1 });
       await orderTeam(pieces, plain, setProgress);
       setAdded(true);
@@ -616,7 +624,7 @@ export function TeamBuilder({ data }: { data: TeamData }) {
                   />
                 ))}
               </div>
-              <span style={S.small}>{inkLabel}, från vårt lager i Sverige</span>
+              <span style={S.small}>{inkLabel}, tryckta en siffra i taget</span>
             </div>
             {tooWide && (
               <div style={{ ...S.note, marginTop: 12 }}>
@@ -838,9 +846,9 @@ export function TeamBuilder({ data }: { data: TeamData }) {
           <div style={S.modal}>
             <div style={{ display: "flex", alignItems: "center", gap: 10, fontWeight: 700 }}>
               {!added && <span style={S.spinner} />}
-              {added ? "Klart! Tar dig till varukorgen…" : progress.step === "upload" ? `Förbereder loggor ${progress.done} av ${progress.total}` : progress.step === "sheet" ? "Lägger loggorna på ett ark…" : "Lägger i varukorgen…"}
+              {added ? "Klart! Tar dig till varukorgen…" : progress.step === "upload" ? `Förbereder trycken ${progress.done} av ${progress.total}` : progress.step === "sheet" ? "Lägger trycken på ett ark…" : "Lägger i varukorgen…"}
             </div>
-            <div style={{ ...S.small, marginTop: 8 }}>Siffrorna tas från vårt lager. Loggorna läggs på ett gemensamt ark som trycks och klipps ut åt er.</div>
+            <div style={{ ...S.small, marginTop: 8 }}>Siffror och loggor läggs på ett gemensamt ark som trycks i 300 DPI och klipps ut åt er.</div>
           </div>
         </div>
       )}

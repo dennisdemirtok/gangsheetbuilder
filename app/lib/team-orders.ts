@@ -3,7 +3,9 @@
  *
  * - shirts: Clique from New Wave, ordered by the shop on newwave.se and
  *   delivered by New Wave straight to the customer;
- * - digits: product "Lagsiffror", picked from the shop's own stock in Sweden;
+ * - digits: product "Lagsiffror", picked from the shop's own stock in Sweden.
+ *   Since 2026-12-07 the pages print the back figures on the order's sheet
+ *   instead (there is no stock): such a line carries _nn and is a logo here;
  * - logos: club and sponsor logos, and small front numbers, on the order's
  *   print sheet, printed in Poland and sent to the shop, which packs them
  *   with the digits.
@@ -99,6 +101,17 @@ export function splitTeamOrder(lines: TeamLine[], productTypes: Map<string, stri
         quantity: line.quantity ?? 1,
         color: color || "",
         size: size || "",
+      });
+    } else if (isTeamDigit(line, type) && prop(line, "_nn")) {
+      // A back figure printed on the order's sheet, cut out like the logos.
+      const digit = parseDigit(line);
+      out.logos.push({
+        label: digit
+          ? `Back figure ${digit.digit} (${digit.style} ${digit.heightCm} cm, ${digit.color})`
+          : `Back figure ${line.variant_title ?? ""}`.trim(),
+        quantity: line.quantity ?? 1,
+        width: digit ? `${digit.heightCm} cm high` : null,
+        placement: prop(line, "Placering"),
       });
     } else if (isTeamDigit(line, type)) {
       const digit = parseDigit(line);

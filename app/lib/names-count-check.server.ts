@@ -13,23 +13,33 @@ import prisma from "../db.server";
 import { mailFrom, sendMail } from "./mailer.server";
 import { digestRecipient } from "./stuck-shipments.server";
 
-export type PieceKind = "namn" | "nummer" | "initialer" | "logga";
+export type PieceKind = "namn" | "nummer" | "initialer" | "siffra" | "logga";
 
-const KIND_LABEL: Record<PieceKind, string> = { namn: "Namn", nummer: "Nummer", initialer: "Initialer", logga: "Loggor" };
+const KIND_LABEL: Record<PieceKind, string> = {
+  namn: "Namn",
+  nummer: "Nummer",
+  initialer: "Initialer",
+  siffra: "Siffror",
+  logga: "Loggor",
+};
 
-/** The kind a cart line pays for, from its variant: "Namn 5 cm", "Nummer 10 cm", "Logga 15 cm". */
+/**
+ * The kind a cart line pays for, from its variant: "Namn 5 cm", "Nummer 10 cm",
+ * "Logga 15 cm", or a printed back figure "Arena 20 cm / Vit / 7".
+ */
 export function lineKind(variantTitle: string | null | undefined): PieceKind | null {
   const v = (variantTitle || "").trim().toLowerCase();
   if (v.startsWith("namn")) return "namn";
   if (v.startsWith("nummer")) return "nummer";
   if (v.startsWith("initialer")) return "initialer";
   if (v.startsWith("logga")) return "logga";
+  if (/^.+\s\d+\s*cm\s*\/.+\/\s*\d$/.test(v)) return "siffra";
   return null;
 }
 
-/** The kind of a piece on the sheet, from the file the page drew ("namn-UKA.png"); anything else is a logo. */
+/** The kind of a piece on the sheet, from the file the page drew ("namn-UKA.png", "siffra-7.png"); anything else is a logo. */
 export function pieceKind(filename: string): PieceKind {
-  const m = /^(namn|nummer|initialer)-/i.exec(filename);
+  const m = /^(namn|nummer|initialer|siffra)-/i.exec(filename);
   return m ? (m[1].toLowerCase() as PieceKind) : "logga";
 }
 

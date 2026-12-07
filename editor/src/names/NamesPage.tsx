@@ -4,7 +4,7 @@ import { INITIALS_CM, NAME_SIZES_CM, NAME_STYLES, NUMBER_SIZES_CM, NUMBER_STYLES
 import { cleanInitials, initialsOf, newRow, parseRoster, readCsvFile, rowInitials, type Row } from "./roster";
 import { readXlsxFile } from "./xlsx";
 import { TIERS, kr, nextTier, priceKey, tierFor, type PieceKind, type PriceList } from "./pricing";
-import { orderGraphics, planGraphics, totalsOf, type CartLine, type Graphic, type LogoPiece, type OrderProgress } from "./order";
+import { digitGraphics, orderGraphics, planGraphics, totalsOf, type CartLine, type Graphic, type LogoPiece, type OrderProgress } from "./order";
 import { PackshotPreview, backRoomCm, textWidthCm, type PreviewLogo } from "./ShirtPreview";
 import { StylePicker } from "./NamesNumbers";
 import { DIGIT_HEIGHTS_CM, DIGIT_INKS, LOGO_WIDTHS_CM, SIZE_CHART, countDigits, digitStockKey, logoKey, parseNumbers, type TeamData } from "../team/data";
@@ -15,17 +15,17 @@ import { DIGIT_HEIGHTS_CM, DIGIT_INKS, LOGO_WIDTHS_CM, SIZE_CHART, countDigits, 
  * 1. What to print (names, numbers or both, initials if wanted) and in
  *    white or black.
  * 2. The numbers, in the shop's own figures Arena and Skugglinje. 20 and
- *    25 cm come from stock, a figure at a time: the number of players
- *    (1-15 needs eight ones) or the team's own numbers fill in the count
- *    of each figure 0-9. 5-10 cm numbers are printed whole.
+ *    25 cm are sold a figure at a time: the number of players (1-15 needs
+ *    eight ones) or the team's own numbers fill in the count of each
+ *    figure 0-9, printed one by one. 5-10 cm numbers are printed whole.
  * 3. The names: style and size.
  * 4. The list, typed, pasted, or read from the Excel template or a CSV.
  *    Any row can be shown on the shirt.
  * 5. Sponsor logos, 6. the shirt and 7. the press, as on the team page.
  *
- * Names, printed numbers, initials and sponsors go on one gang sheet the
- * print shop prints and cuts; stock digits, shirts and the press are plain
- * cart lines. The shirt beside it shows the back and front to scale on the
+ * Names, numbers, 20/25 cm figures, initials and sponsors go on one gang
+ * sheet the print shop prints and cuts (there are no stock figures); shirts
+ * and the press are plain cart lines. The shirt beside it shows the back and front to scale on the
  * shirt's own packshots.
  */
 
@@ -36,7 +36,7 @@ const LINE = "rgba(0,0,0,0.1)";
 const SOFT = "#f5f5f4";
 const VAT = 0.25;
 
-/** The shop's own figures, the only ones stocked. */
+/** The shop's own figures, the only ones sold a figure at a time in 20/25 cm. */
 const FIGURE_STYLES = NUMBER_STYLES.filter((s) => s.id === "arena" || s.id === "skugglinje");
 /** Sizes printed whole, for the chest, shorts or sleeve. */
 const PRINTED_NUMBER_CM = NUMBER_SIZES_CM.filter((cm) => !DIGIT_HEIGHTS_CM.includes(cm));
@@ -219,7 +219,7 @@ export function NamesPage({ data }: { data: NamesPageData }) {
     if (count) lines.push({ label: LABEL[kind], detail: "tryckta och utklippta", qty: count, unit: priced[0]!.price!.price });
   }
   const digitPrice = stockDigit(0);
-  if (digitCount && digitPrice) lines.push({ label: `Siffror ${numberCm} cm, ${figure.label.toLowerCase()}`, detail: `${inkLabel.toLowerCase()}, från lager`, qty: digitCount, unit: digitPrice.price });
+  if (digitCount && digitPrice) lines.push({ label: `Siffror ${numberCm} cm, ${figure.label.toLowerCase()}`, detail: `${inkLabel.toLowerCase()}, tryckta och utklippta`, qty: digitCount, unit: digitPrice.price });
   sponsors.forEach((sp, i) => {
     const p = logoPrice(sp.widthCm);
     if (p && sp.qty && sp.upload) lines.push({ label: `Sponsorlogga ${i + 1}`, detail: `${sp.widthCm} cm, ${PLACES.find((x) => x.id === sp.place)!.label.toLowerCase()}`, qty: sp.qty, unit: p.price });
@@ -371,13 +371,10 @@ export function NamesPage({ data }: { data: NamesPageData }) {
     setError(null);
     setProgress({ step: "draw", done: 0, total: 1 });
     try {
-      // The digits come from stock: a cart line per figure, so Shopify
-      // counts the stock down.
+      // The 20/25 cm figures are printed on the sheet (there is no stock),
+      // still sold per figure: a cart line per figure variant, on the sheet.
       const plain: CartLine[] = [];
-      orderDigits.forEach((count, d) => {
-        const v = stockDigit(d);
-        if (count && v) plain.push({ variantId: v.variantId, quantity: count });
-      });
+      const figures = stock ? await digitGraphics(orderDigits, { ...look, numberStyle: figure.id }, numberCm, (d) => stockDigit(d)) : [];
       for (const s of sizes) {
         const v = variantFor(s);
         if (v && shirtQty[s]) plain.push({ variantId: v.id, quantity: shirtQty[s]! });
@@ -402,7 +399,7 @@ export function NamesPage({ data }: { data: NamesPageData }) {
           },
         });
       });
-      await orderGraphics(graphics, look, printRows, setProgress, { logos, lines: plain });
+      await orderGraphics([...graphics, ...figures], look, printRows, setProgress, { logos, lines: plain });
       setAdded(true);
       const root = (window as any).Shopify?.routes?.root || "/";
       window.setTimeout(() => (window.location.href = `${root}cart`), 1200);
@@ -645,7 +642,7 @@ export function NamesPage({ data }: { data: NamesPageData }) {
                         </button>
                       );
                     })}
-                    <span style={S.small}>Rygg, från vårt lager</span>
+                    <span style={S.small}>Rygg, en siffra i taget</span>
                   </div>
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
                     {PRINTED_NUMBER_CM.map((h) => {
@@ -1023,7 +1020,7 @@ export function NamesPage({ data }: { data: NamesPageData }) {
                       ? "Ritar namn och nummer…"
                       : "Lägger i varukorgen…"}
             </div>
-            <div style={{ ...S.small, marginTop: 8 }}>Namn, initialer och loggor trycks i 300 DPI på ett gemensamt ark och klipps ut åt er. Siffrorna i 20 och 25 cm tas från vårt lager.</div>
+            <div style={{ ...S.small, marginTop: 8 }}>Namn, siffror, initialer och loggor trycks i 300 DPI på ett gemensamt ark och klipps ut åt er.</div>
           </div>
         </div>
       )}

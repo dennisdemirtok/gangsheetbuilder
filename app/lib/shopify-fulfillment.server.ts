@@ -5,7 +5,10 @@ import { unauthenticated } from "../shopify.server";
  * Shopify sends the customer its shipping confirmation with the tracking
  * link.
  *
- * Only the gang sheet line items are fulfilled. Transfer presses and blanks
+ * Only the gang sheet line items are fulfilled, and with withNamesLines the
+ * other lines of a Namn och Siffror sheet (property _nn): the sheet's job
+ * holds one line's id, but its names, numbers, digits and logos are sold as
+ * a line each and all leave in the same parcel (#1342 has 7). Transfer presses and blanks
  * on the same order do not leave from the print shop in Poland and must stay
  * unfulfilled until they are shipped their own way.
  *
@@ -24,7 +27,7 @@ const FULFILLMENT_ORDERS_QUERY = `#graphql
             nodes {
               id
               remainingQuantity
-              lineItem { id }
+              lineItem { id customAttributes { key value } }
             }
           }
         }
@@ -51,6 +54,8 @@ export async function fulfillLineItemsWithTracking(options: {
   shopifyOrderId: string;
   /** Numeric Shopify line item ids of the gang sheets. */
   lineItemIds: string[];
+  /** Also fulfil every line with the _nn property (pieces of a names sheet). */
+  withNamesLines?: boolean;
   trackingNumber?: string;
   trackingUrl?: string;
 }): Promise<FulfillResult> {
@@ -78,8 +83,11 @@ export async function fulfillLineItemsWithTracking(options: {
     const errors: string[] = [];
     for (const fo of fulfillmentOrders) {
       if (fo.status === "CLOSED" || fo.status === "CANCELLED") continue;
+      const isNamesLine = (l: any) =>
+        Boolean(options.withNamesLines) &&
+        (l.lineItem?.customAttributes || []).some((a: any) => a?.key === "_nn");
       const lines = (fo.lineItems?.nodes || []).filter(
-        (l: any) => wanted.has(l.lineItem?.id) && l.remainingQuantity > 0,
+        (l: any) => (wanted.has(l.lineItem?.id) || isNamesLine(l)) && l.remainingQuantity > 0,
       );
       if (lines.length === 0) continue;
 

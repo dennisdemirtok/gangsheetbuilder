@@ -7,8 +7,9 @@ import type { Price } from "./data";
 /**
  * From a team package to a cart.
  *
- * The shirts, the stock digits and the press are ordinary cart lines. The
- * logos, club and sponsors, and the small front numbers go on one gang sheet
+ * The shirts and the press are ordinary cart lines. The logos, club and
+ * sponsors, the back figures (printed, there is no stock) and the small
+ * front numbers go on one gang sheet
  * the print shop prints once and cuts up, the way Namn och Siffror does it
  * (`_nn`): a cart line per logo and one for the front numbers, all pointing
  * at that sheet, quantity = pieces.
@@ -35,6 +36,8 @@ export interface Piece {
   file?: () => Promise<File>;
   widthCm?: number;
   text?: { spec: TextSpec; heightCm: number };
+  /** The drawn file's name before the label: "siffra" for a back figure, else "nummer". */
+  fileStem?: string;
 }
 
 async function drawText(piece: Piece): Promise<{ file: File; mmPerPx: number }> {
@@ -42,10 +45,10 @@ async function drawText(piece: Piece): Promise<{ file: File; mmPerPx: number }> 
   if (!drawn) throw new Error(`Kunde inte rita ${piece.label}`);
   const blob: Blob | null = await new Promise((r) => drawn.canvas.toBlob(r, "image/png"));
   if (!blob) throw new Error(`Kunde inte spara ${piece.label}`);
-  return { file: new File([blob], `nummer-${piece.label}.png`, { type: "image/png" }), mmPerPx: drawn.mmPerPx };
+  return { file: new File([blob], `${piece.fileStem ?? "nummer"}-${piece.label}.png`, { type: "image/png" }), mmPerPx: drawn.mmPerPx };
 }
 
-/** A line that is not printed: a shirt, a stock digit, the press. */
+/** A line that is not printed: a shirt, the press. */
 export interface CartLine {
   variantId: string;
   quantity: number;

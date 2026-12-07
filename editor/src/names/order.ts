@@ -13,7 +13,8 @@ import { rowInitials, type Row } from "./roster";
  * at the ordered letter height, priced per piece by size, drawn at 300 DPI
  * and laid out on a gang sheet the print shop prints and cuts. The cart
  * gets a line per kind and size, all pointing at that sheet. Sponsor logos
- * go on the same sheet; stock digits, shirts and the press are plain lines.
+ * and the 20/25 cm back figures go on the same sheet; shirts and the press
+ * are plain lines.
  */
 
 const SHEET_WIDTH_MM = 580;
@@ -32,6 +33,47 @@ export interface Graphic {
   price: Price | null;
   /** Wider than the film can print. */
   tooWide: boolean;
+  /**
+   * The drawn file's name before the text: "siffra" for a 20/25 cm back
+   * figure, so the app tells it from a printed number. Default by kind.
+   */
+  fileStem?: string;
+}
+
+/**
+ * The 20 and 25 cm back figures, one piece per figure 0-9, priced per figure
+ * (the Lagsiffror variants). They used to come from stock; there is none,
+ * so they are drawn and printed on the sheet like everything else and the
+ * print shop cuts them out. `counts[d]` is how many of figure d.
+ */
+export async function digitGraphics(
+  counts: number[],
+  look: Look,
+  heightCm: number,
+  priceOf: (digit: number) => Price | null,
+): Promise<Graphic[]> {
+  const out: Graphic[] = [];
+  for (const [d, count] of counts.entries()) {
+    if (!count) continue;
+    const text = String(d);
+    const spec = specFor(text, look.numberStyle, look);
+    const size = await measureTextAtHeight(spec, heightCm * 10);
+    if (!size) throw new Error(`Kunde inte mäta siffran ${d}`);
+    out.push({
+      key: `digit|${look.numberStyle}|${heightCm}|${d}`,
+      kind: "number",
+      text,
+      spec,
+      heightCm,
+      count,
+      widthMm: size.widthMm,
+      heightMm: size.heightMm,
+      price: priceOf(d),
+      tooWide: false,
+      fileStem: "siffra",
+    });
+  }
+  return out;
 }
 
 function nameText(row: Row, look: Look): string {
@@ -240,7 +282,8 @@ export async function orderGraphics(
         const blob: Blob | null = await new Promise((r) => drawn.canvas.toBlob(r, "image/png"));
         if (!blob) throw new Error(`Kunde inte spara "${g.text}"`);
         onProgress({ step: "upload", done: uploadsDone, total: totalUploads });
-        const file = new File([blob], `${{ name: "namn", number: "nummer", initials: "initialer" }[g.kind]}-${g.text.replace(/[^\wåäöÅÄÖ-]+/g, "_").slice(0, 24) || "x"}.png`, { type: "image/png" });
+        const stem = g.fileStem ?? { name: "namn", number: "nummer", initials: "initialer" }[g.kind];
+        const file = new File([blob], `${stem}-${g.text.replace(/[^\wåäöÅÄÖ-]+/g, "_").slice(0, 24) || "x"}.png`, { type: "image/png" });
         const result = await uploadImage(file, session, gsId);
         uploaded.set(g.key, {
           dbId: result.id,

@@ -240,6 +240,7 @@ export async function sendTrackingToCustomer(
     lineItemIds: sheets
       .map((s) => s.shopifyLineItemId)
       .filter((id): id is string => Boolean(id)),
+    withNamesLines: true,
     trackingNumber: first.trackingNumber?.split(", ")[0],
     trackingUrl: first.trackingUrl || undefined,
   });
@@ -396,6 +397,7 @@ export async function markOrderShipped(options: {
     shopDomain: options.shopDomain,
     shopifyOrderId: options.shopifyOrderId,
     lineItemIds: sheets.map((s) => s.shopifyLineItemId).filter((id): id is string => Boolean(id)),
+    withNamesLines: true,
     trackingNumber: tracking || undefined,
     trackingUrl: trackingUrl || undefined,
   });
