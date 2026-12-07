@@ -6,6 +6,7 @@ import { isVectorFormat, setPrintSize } from "./job-file.server";
 import { orderLabel, printFileName } from "./order-status";
 import { NAMES_NOTE, noteProperties, type LineProperty } from "./print-jobs";
 import { PACKAGE_CM, PICKUP_TIME, serviceLabel } from "./bws-shipping.server";
+import { pieceKind, type PieceKind } from "./names-count-check.server";
 
 /**
  * Hand an order to the print shop by email, and tell the customer that
@@ -71,7 +72,67 @@ function dateIn(locale: string, date: string): string {
 
 /** Properties the customer typed, minus what the size and count already say. */
 function customerNotes(sheet: Sheet): LineProperty[] {
-  return noteProperties((sheet.lineProperties as LineProperty[] | null) || []);
+  // The Swedish "Klipp ut varje namn och nummer" is said in Polish by cuttingGuide().
+  return noteProperties((sheet.lineProperties as LineProperty[] | null) || []).filter((p) => p.name !== NAMES_NOTE);
+}
+
+function isNamesSheet(sheet: Sheet): boolean {
+  return ((sheet.lineProperties as LineProperty[] | null) || []).some((p) => p.name === NAMES_NOTE);
+}
+
+/* ── Cutting guide for names & numbers sheets ────────────────────────── */
+
+/** Pieces per kind on each names sheet, from the file names the pages draw (namn-, nummer-, siffra-). */
+async function namesPieceCounts(sheets: Sheet[]): Promise<Map<string, Map<PieceKind, number>>> {
+  const ids = sheets.filter(isNamesSheet).map((s) => s.id);
+  const out = new Map<string, Map<PieceKind, number>>();
+  if (ids.length === 0) return out;
+  const images = await prisma.gangSheetImage.findMany({
+    where: { gangSheetId: { in: ids } },
+    select: { gangSheetId: true, originalFilename: true, quantity: true },
+  });
+  for (const im of images) {
+    const counts = out.get(im.gangSheetId!) ?? new Map<PieceKind, number>();
+    const kind = pieceKind(im.originalFilename);
+    counts.set(kind, (counts.get(kind) ?? 0) + im.quantity);
+    out.set(im.gangSheetId!, counts);
+  }
+  return out;
+}
+
+const KIND_PL: Record<PieceKind, { pl: string; en: string }> = {
+  namn: { pl: "Imiona i nazwiska", en: "Names" },
+  nummer: { pl: "Numery (cały numer to jeden element)", en: "Numbers (a whole number is one piece)" },
+  initialer: { pl: "Inicjały", en: "Initials" },
+  siffra: { pl: "Duże cyfry na plecy (każda cyfra osobno)", en: "Large back figures (each figure on its own)" },
+  logga: { pl: "Loga", en: "Logos" },
+};
+const KIND_ORDER: PieceKind[] = ["namn", "initialer", "nummer", "siffra", "logga"];
+
+/**
+ * Which pieces to cut and how, Polish first. The print shop asked what to
+ * cut on a names sheet: every name, number, figure and logo is cut out on
+ * its own, and the customer gets them loose, ready to press.
+ */
+function cuttingGuide(counts: Map<PieceKind, number> | undefined): { pl: string[]; en: string[] } {
+  const kinds = KIND_ORDER.filter((k) => (counts?.get(k) ?? 0) > 0);
+  const total = kinds.reduce((sum, k) => sum + counts!.get(k)!, 0);
+  return {
+    pl: [
+      `JAK CIĄĆ: wyciąć każdy element osobno${total ? `, razem ${total} szt.` : "."}`,
+      ...kinds.map((k) => `• ${KIND_PL[k].pl}: ${counts!.get(k)} szt.`),
+      "Ciąć po pustej folii między elementami, zostawiając ok. 3–5 mm folii wokół nadruku.",
+      "Nie rozcinać liter jednego imienia ani cyfr jednego numeru (np. „12” to jeden element).",
+      "Klient dostaje wycięte elementy luzem, gotowe do prasowania.",
+    ],
+    en: [
+      `How to cut: cut out every piece on its own${total ? `, ${total} pieces in all.` : "."}`,
+      ...kinds.map((k) => `• ${KIND_PL[k].en}: ${counts!.get(k)}`),
+      "Cut along the empty film between the pieces, leaving about 3–5 mm of film around the print.",
+      "Do not cut between the letters of one name or the digits of one number (\"12\" is one piece).",
+      "The customer gets the pieces loose, ready to press.",
+    ],
+  };
 }
 
 interface JobFile {
@@ -162,9 +223,11 @@ interface PrintShopMailInput {
   attachFiles: boolean;
   hasLabel: boolean;
   message?: string;
+  /** Names & numbers sheets: pieces per kind, for the cutting guide. */
+  pieceCounts?: Map<string, Map<PieceKind, number>>;
 }
 
-function printShopHtml({ sheets, files, attachFiles, hasLabel, message }: PrintShopMailInput): string {
+function printShopHtml({ sheets, files, attachFiles, hasLabel, message, pieceCounts }: PrintShopMailInput): string {
   const first = sheets[0];
   const order = orderLabel(first);
   const address = (first.shippingAddress as Record<string, string | null> | null) || {};
@@ -210,6 +273,17 @@ function printShopHtml({ sheets, files, attachFiles, hasLabel, message }: PrintS
               <div style="font-size:13px;color:#666;">${esc(q.en)}</div>
             </td>
           </tr></table>
+          ${
+            isNamesSheet(sheet)
+              ? (() => {
+                  const g = cuttingGuide(pieceCounts?.get(sheet.id));
+                  return `<div style="margin-top:12px;background:#fdf1f2;border-left:4px solid ${RED};border-radius:8px;padding:10px 14px;">
+            ${g.pl.map((l, j) => `<div style="${j === 0 ? "font-weight:800;" : ""}color:#111;">${esc(l)}</div>`).join("")}
+            <div style="padding-top:6px;color:#666;font-size:13px;">${g.en.map(esc).join("<br>")}</div>
+          </div>`;
+                })()
+              : ""
+          }
           ${notes.map((n) => `<div style="padding-top:8px;"><span style="color:#666;">Uwagi klienta / Customer note (${esc(n.name)}):</span> ${esc(n.value)}</div>`).join("")}
           ${
             link
@@ -251,7 +325,7 @@ function printShopHtml({ sheets, files, attachFiles, hasLabel, message }: PrintS
 </table>`;
 }
 
-function printShopText({ sheets, files, hasLabel, message }: PrintShopMailInput): string {
+function printShopText({ sheets, files, hasLabel, message, pieceCounts }: PrintShopMailInput): string {
   const first = sheets[0];
   const lines = [
     `Zamówienie / Order ${orderLabel(first)}`,
@@ -267,6 +341,12 @@ function printShopText({ sheets, files, hasLabel, message }: PrintShopMailInput)
       return [
         `${i + 1}. ${sheet.printType || "DTF Transfer"}: ${h.pl} / ${h.en}`,
         `   ${q.pl} / ${q.en}`,
+        ...(isNamesSheet(sheet)
+          ? (() => {
+              const g = cuttingGuide(pieceCounts?.get(sheet.id));
+              return [...g.pl.map((l) => `   ${l}`), ...g.en.map((l) => `   ${l}`)];
+            })()
+          : []),
         ...customerNotes(sheet).map((n) => `   Uwagi / Note (${n.name}): ${n.value}`),
         link ? `   ${filename}: ${link}` : "   Brak pliku / No file",
         ...(link && atPrintSize(sheet) ? [`   ${AT_SIZE_PL} / ${AT_SIZE_EN}`] : []),
@@ -329,7 +409,8 @@ export async function sendOrderToPrintShop(options: {
     }
   }
 
-  const input = { sheets, files, attachFiles, hasLabel: Boolean(labelKey), message: options.message?.trim() };
+  const pieceCounts = await namesPieceCounts(sheets);
+  const input = { sheets, files, attachFiles, hasLabel: Boolean(labelKey), message: options.message?.trim(), pieceCounts };
   const order = orderLabel(first);
   try {
     await sendMail({
@@ -441,7 +522,8 @@ export async function previewMails(shopDomain: string, shopifyOrderId: string, m
   const sheets = await loadOrder(shopDomain, shopifyOrderId);
   const files = jobFiles(sheets);
   const total = files.reduce((sum, f) => sum + f.bytes, 0);
-  const input = { sheets, files, attachFiles: total > 0 && total <= MAX_ATTACH_BYTES, hasLabel: Boolean(sheets[0]?.shippingLabelKey), message };
+  const pieceCounts = await namesPieceCounts(sheets);
+  const input = { sheets, files, attachFiles: total > 0 && total <= MAX_ATTACH_BYTES, hasLabel: Boolean(sheets[0]?.shippingLabelKey), message, pieceCounts };
   return { printShop: printShopHtml(input), printShopText: printShopText(input), customer: productionMail(sheets) };
 }
 
