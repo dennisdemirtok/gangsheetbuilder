@@ -16,6 +16,7 @@ import { bookOrderShipment } from "./order-shipment.server";
 import { intakeGarments } from "./garment-intake.server";
 import { intakeTeamOrder, teamShipTo } from "./team-intake.server";
 import { isTeamOrder, splitTeamOrder } from "./team-orders";
+import { checkNamesSheet } from "./names-count-check.server";
 import {
   DEFAULT_PRINT_TYPE,
   detectPrintType,
@@ -185,6 +186,8 @@ export async function intakeOrder(
    * a line's quantity is pieces, not copies of the sheet.
    */
   const namesSheets = new Set<string>();
+  /** Names sheets found and linked to this order, checked against their lines below. */
+  const linkedNames = new Set<string>();
 
   // Each line item is handled on its own so one bad line cannot fail the
   // webhook — Shopify retries non-200 responses over and over.
@@ -219,6 +222,7 @@ export async function intakeOrder(
         ? await linkGangSheet(shop, gangSheetId, order.id)
         : await createFileJob(shop, order.id, lineItem);
       if (!jobId) continue;
+      if (gangSheetId && namesSheets.has(gangSheetId)) linkedNames.add(jobId);
 
       // A roll typed in by hand is made as long as the whole line ("1 meter"
       // × 4 is one 4 m roll), so it is printed once, not once per meter.
@@ -264,6 +268,21 @@ export async function intakeOrder(
         error,
       );
     }
+  }
+
+  /*
+   * Namn och Siffror: the pieces on each sheet against what its lines paid
+   * for. A count changed in the cart never reached the sheet (#1342: 7 ESLÖV
+   * paid, 1 printed). A mismatch gets a note on the job and a mail. Not
+   * awaited: the mail must not hold up Shopify's 200.
+   */
+  for (const gangSheetId of linkedNames) {
+    const lines = lineItems
+      .filter((li) => gangSheetIdOf(li) === gangSheetId && (li.properties || []).some((p) => p.name === "_nn"))
+      .map((li) => ({ variantTitle: li.variant_title, quantity: li.quantity ?? 1 }));
+    void checkNamesSheet({ shop, gangSheetId, orderName: order.name ?? null, lines }).catch((error) =>
+      console.error(`[order-intake] Could not check names sheet ${gangSheetId} of order ${order.id}:`, error),
+    );
   }
 
   // Clothes are dropshipped from Printgood: their own list, never a print job.
