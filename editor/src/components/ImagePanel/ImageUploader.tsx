@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import { useEditorStore } from "../../store/editorStore";
 import { uploadImage, getAppProxyUrl, ensureGangSheet, UPLOAD_ACCEPT } from "../../services/api";
-import { startSizeMm } from "../../utils/startSize";
+import { prefersFileSize, savedSizeMm, startSizeMm } from "../../utils/startSize";
 import { theme } from "../../styles/theme";
 import { showToast } from "../../utils/toast";
 
@@ -56,8 +56,11 @@ export function ImageUploader({ compact = false }: { compact?: boolean } = {}) {
           console.log("[GS] Upload result:", result);
 
           // The size made in the file, else inside 10 × 10 cm — and never
-          // taller than the sheet.
-          const start = startSizeMm(result.fileSizeMm, result.width, result.height);
+          // taller than the sheet. Every file at the size it is saved at
+          // when the customer ticked that in the guide.
+          const start = prefersFileSize()
+            ? savedSizeMm(result.width, result.height, result.dpiX)
+            : startSizeMm(result.fileSizeMm, result.width, result.height);
           const maxHeightMm = Math.max(1, sheetSize.heightMm - 20);
           const scale = Math.min(1, maxHeightMm / start.height);
 

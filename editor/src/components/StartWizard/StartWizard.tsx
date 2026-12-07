@@ -8,7 +8,7 @@ import {
 import { uploadImage, getAppProxyUrl, ensureGangSheet, removeBg, UPLOAD_ACCEPT } from "../../services/api";
 import { getSheetPrice } from "../../services/storefrontPrices";
 import { calculateDisplayDpi, cmText, getDpiColor, dpiWarning, DPI_THRESHOLDS } from "../../utils/units";
-import { DEFAULT_BOX_MM, startSizeMm } from "../../utils/startSize";
+import { DEFAULT_BOX_MM, prefersFileSize, savedSizeMm, setPrefersFileSize, startSizeMm } from "../../utils/startSize";
 import { capacity, imageBbox, EDGE_MARGIN_MM } from "../../utils/layout";
 import { packSheet } from "../../utils/packing";
 import { SheetPreview, type PreviewPiece } from "./SheetPreview";
@@ -48,6 +48,14 @@ const SIZE_PRESETS = [
   { label: "Nacke", w: 7, h: 4 },
 ];
 type SizePreset = (typeof SIZE_PRESETS)[number];
+
+/** The chip that keeps the size the file is saved at; see savedSizeMm. */
+const ORIGINAL = "Originalstorlek";
+
+/** Width (cm, down to the millimetre) the file is saved at. */
+function savedWidthCm(widthPx: number, heightPx: number, dpi: number): number {
+  return Math.floor(savedSizeMm(widthPx, heightPx, dpi).width) / 10;
+}
 
 /** Width (cm, to a millimetre) that fits a w×h px design inside the box. */
 function fitWidthCm(box: { w: number; h: number }, widthPx: number, heightPx: number): number {
@@ -160,6 +168,8 @@ function readPixels(url: string): Promise<{ w: number; h: number }> {
 export function StartWizard({ onClose }: { onClose: () => void }) {
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
+  // Every file at the size it is saved at, remembered for the next visit.
+  const [useFileSize, setUseFileSize] = useState(prefersFileSize);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const {
@@ -274,7 +284,9 @@ export function StartWizard({ onClose }: { onClose: () => void }) {
               // placement again, or start at the size made in the file.
               // A width the customer typed meanwhile stays.
               const preset = SIZE_PRESETS.find((p) => p.label === d.preset);
-              const size = preset
+              const size = d.preset === ORIGINAL
+                ? { widthCm: savedWidthCm(widthPx, heightPx, result.dpiX), fromFile: true }
+                : preset
                 ? { widthCm: fitWidthCm(preset, widthPx, heightPx), fromFile: false }
                 : d.widthSet
                   ? { widthCm: d.widthCm, fromFile: false }
@@ -320,6 +332,8 @@ export function StartWizard({ onClose }: { onClose: () => void }) {
           widthPx: dims.w || 1000,
           heightPx: dims.h || 1000,
           widthCm: startWidthCm(null, dims.w || 1000, dims.h || 1000).widthCm,
+          // The width follows once the upload says the file's DPI.
+          ...(useFileSize ? { preset: ORIGINAL } : {}),
           count: 1,
           vector: VECTOR_EXT.test(file.name),
           status: "uploading",
@@ -330,8 +344,32 @@ export function StartWizard({ onClose }: { onClose: () => void }) {
       queueRef.current.push(...next);
       pump();
     },
-    [pump],
+    [pump, useFileSize],
   );
+
+  /** Ticked: every design without a typed width goes to its own size. */
+  const toggleFileSize = (on: boolean) => {
+    setUseFileSize(on);
+    setPrefersFileSize(on);
+    setDrafts((prev) =>
+      prev.map((d) => {
+        if (on) {
+          if (d.widthSet) return d;
+          return {
+            ...d,
+            preset: ORIGINAL,
+            ...(d.uploaded ? { widthCm: savedWidthCm(d.widthPx, d.heightPx, d.uploaded.dpiX), fromFile: true } : {}),
+          };
+        }
+        if (d.preset !== ORIGINAL) return d;
+        return {
+          ...d,
+          preset: undefined,
+          ...(d.uploaded ? startWidthCm(d.uploaded.fileSizeMm, d.widthPx, d.heightPx) : {}),
+        };
+      }),
+    );
+  };
 
   /* ── Plan: film for what is on the sheet plus what is being added ── */
 
@@ -544,6 +582,21 @@ export function StartWizard({ onClose }: { onClose: () => void }) {
               </>
             )}
           </div>
+
+          <label style={S.fileSizeToggle}>
+            <input
+              type="checkbox"
+              checked={useFileSize}
+              onChange={(e) => toggleFileSize(e.target.checked)}
+              style={S.fileSizeCheck}
+            />
+            <span>
+              <strong style={{ color: theme.text, fontWeight: theme.fontWeight.semibold }}>Använd filernas egen storlek</strong>
+              <span style={{ display: "block" }}>
+                Motiven blir lika stora som de är sparade i filen. Vi kommer ihåg valet till nästa gång.
+              </span>
+            </span>
+          </label>
 
           {/* A finished 58 cm sheet does not need building — hand them to
               the upload flow instead of making them lay it out again. */}
@@ -787,6 +840,31 @@ function DraftRow({
         ) : (
           <>
             <div style={S.presets}>
+              <button
+                title={
+                  draft.uploaded
+                    ? `Storleken filen är sparad i: ${String(savedWidthCm(draft.widthPx, draft.heightPx, draft.uploaded.dpiX)).replace(".", ",")} cm bred`
+                    : "Storleken filen är sparad i"
+                }
+                onClick={() =>
+                  onChange({
+                    preset: ORIGINAL,
+                    widthSet: false,
+                    ...(draft.uploaded
+                      ? { widthCm: savedWidthCm(draft.widthPx, draft.heightPx, draft.uploaded.dpiX), fromFile: true }
+                      : {}),
+                  })
+                }
+                style={{
+                  ...S.preset,
+                  borderColor: draft.preset === ORIGINAL ? theme.accent : theme.border,
+                  background: draft.preset === ORIGINAL ? theme.accentBg : theme.bgCard,
+                  color: draft.preset === ORIGINAL ? theme.accent : theme.textMuted,
+                  fontWeight: draft.preset === ORIGINAL ? 600 : 400,
+                }}
+              >
+                {ORIGINAL}
+              </button>
               {SIZE_PRESETS.map((p) => {
                 const active = draft.preset === p.label;
                 return (
@@ -1345,6 +1423,17 @@ const S: Record<string, React.CSSProperties> = {
     fontWeight: theme.fontWeight.medium,
   },
   hint: { margin: "8px 0 0", fontSize: theme.fontSize.labelMd, color: theme.textMuted },
+  fileSizeToggle: {
+    display: "flex",
+    alignItems: "flex-start",
+    gap: 8,
+    margin: "10px 0 0",
+    fontSize: theme.fontSize.labelMd,
+    color: theme.textMuted,
+    cursor: "pointer",
+    lineHeight: 1.4,
+  },
+  fileSizeCheck: { margin: "2px 0 0", accentColor: theme.accent, cursor: "pointer", flexShrink: 0 },
   readyHint: {
     margin: 0,
     textAlign: "center",
