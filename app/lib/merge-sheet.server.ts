@@ -3,7 +3,7 @@ import sharp from "sharp";
 import prisma from "../db.server";
 import { packImages } from "./bin-packing.server";
 import { SHEET_WIDTH_MM } from "./constants";
-import { artworkBox, isBlank } from "./image-processing.server";
+import { artworkBox, isBlank, turnToFit } from "./image-processing.server";
 import { drawForPrint, isVectorFormat } from "./job-file.server";
 import { DEFAULT_PLACEMENT_GAP_MM, EDGE_MARGIN_MM } from "./placement";
 import { cutJobCount } from "./print-jobs";
@@ -51,7 +51,7 @@ export type MergeResult =
   | { ok: true; sheets: { id: string; heightMm: number; jobs: number; pieces: number }[]; skipped: string[]; reshaped: string[] }
   | { ok: false; error: string };
 
-type Motif = { key: string; widthPx: number; heightPx: number; widthMm: number; heightMm: number };
+type Motif = { key: string; widthPx: number; heightPx: number; widthMm: number; heightMm: number; turned: boolean };
 
 /**
  * The motif to place on the sheet, and the size it prints at.
@@ -87,7 +87,19 @@ export async function placeMotif(
     png = await open(source).rotate().keepIccProfile().png().toBuffer();
   }
 
-  const meta = await open(png ?? source).metadata();
+  let meta = await open(png ?? source).metadata();
+  // A motif that fills its box far better turned a quarter lies turned, like
+  // the cut job's own print file (see turnToFit). #1326's standing TEAM WALLIN
+  // was placed 8 × 1.5 cm in a 43 × 8 cm box.
+  const turned = Boolean(meta.width && meta.height && turnToFit({ width: meta.width, height: meta.height }, job));
+  if (turned) {
+    png = await open(png ?? (await open(source).rotate().keepIccProfile().png().toBuffer()))
+      .rotate(-90)
+      .keepIccProfile()
+      .png()
+      .toBuffer();
+    meta = await open(png).metadata();
+  }
   const widthPx = meta.width || 0;
   const heightPx = meta.height || 0;
   if (!widthPx || !heightPx) throw new Error("the file has no size");
@@ -100,7 +112,7 @@ export async function placeMotif(
     key = `exports/${job.id}/merge-motif.png`;
     await uploadFile(key, png, "image/png");
   }
-  return { key, widthPx, heightPx, widthMm: toMm(widthPx, job.widthMm), heightMm: toMm(heightPx, job.heightMm) };
+  return { key, widthPx, heightPx, widthMm: toMm(widthPx, job.widthMm), heightMm: toMm(heightPx, job.heightMm), turned };
 }
 
 export async function mergeCutJobs(options: {
@@ -247,6 +259,11 @@ export async function mergeCutJobs(options: {
           body: [
             `Combined ${cutJobCount(group.length)} (${pieces} motifs) into one ${heightMm / 10} cm sheet.`,
             ...group.flatMap((job) => (reshaped.has(job.id) ? [`Own shape: ${reshaped.get(job.id)}.`] : [])),
+            ...group.flatMap((job) =>
+              motifs.get(job.id)!.turned
+                ? [`Turned a quarter to fit: ${job.widthMm / 10} × ${job.heightMm / 10} cm.`]
+                : [],
+            ),
           ].join(" "),
         },
       });

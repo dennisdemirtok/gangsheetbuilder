@@ -63,7 +63,7 @@ import { BwsShippingCard } from "../components/BwsShippingCard";
 import { ExtraShipmentCard } from "../components/ExtraShipmentCard";
 import { bookExtraShipment, listExtraShipments } from "../lib/extra-shipment.server";
 import { missingMailConfig } from "../lib/mailer.server";
-import { sendOrderToPrintShop } from "../lib/print-shop-email.server";
+import { preparePrintFiles, sendOrderToPrintShop, smallMotifErrors } from "../lib/print-shop-email.server";
 import { mergeCutJobs, splitSheet } from "../lib/merge-sheet.server";
 import { applyFix, listSheetDesigns, previewFix, type FixTool } from "../lib/motif-fix.server";
 
@@ -696,6 +696,14 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
       });
     }
     const to = [...new Set(recipients)].join(", ");
+    // Files at print size, and a motif far smaller than ordered stops it here,
+    // before a pickup is booked (#1326).
+    const allowSmall = formData.get("allowSmall") === "1";
+    const prepared = await preparePrintFiles(session.shop, gangSheet.shopifyOrderId);
+    if (!prepared.ok) return json({ errors: [prepared.error] });
+    if (prepared.small.length > 0 && !allowSmall) {
+      return json({ errors: smallMotifErrors(prepared.small), smallMotifs: true });
+    }
     // The label and the email get the name and address the order has in Shopify now.
     await syncOrderAddress(admin, session.shop, gangSheet.shopifyOrderId);
     // Book first when asked, so the label goes in the same email.
@@ -721,8 +729,10 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
       to,
       message: String(formData.get("message") || ""),
       notifyCustomer: formData.get("notifyCustomer") === "1",
+      allowSmall,
+      prepared,
     });
-    if (!sent.ok) return json({ errors: sent.errors });
+    if (!sent.ok) return json({ errors: sent.errors, smallMotifs: sent.smallMotifs });
     await resume();
     return json({
       success: true,

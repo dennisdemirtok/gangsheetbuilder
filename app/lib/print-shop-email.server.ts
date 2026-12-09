@@ -2,7 +2,7 @@ import prisma from "../db.server";
 import { downloadFile } from "./r2.server";
 import { fileLink, linkExpiry } from "./file-links.server";
 import { sendMail, mailFrom, type MailAttachment } from "./mailer.server";
-import { isVectorFormat, setPrintSize } from "./job-file.server";
+import { isVectorFormat, setPrintSize, SMALL_MOTIF_FILL } from "./job-file.server";
 import { orderLabel, printFileName } from "./order-status";
 import { NAMES_NOTE, noteProperties, type LineProperty } from "./print-jobs";
 import { PACKAGE_CM, PICKUP_TIME, serviceLabel } from "./bws-shipping.server";
@@ -362,6 +362,78 @@ export interface SendToPrintShopResult {
   errors?: string[];
   attachedFiles?: boolean;
   customerNotified?: boolean;
+  /** Stopped because a motif is much smaller than its ordered size. */
+  smallMotifs?: boolean;
+}
+
+export type PreparedFiles = { ok: true; warnings: string[]; small: string[] } | { ok: false; error: string };
+
+/**
+ * Every print file of an order at the size the print shop prints, and what
+ * should be looked at first. They print the size the file says, so no file
+ * leaves without the right one (setPrintSize). `small` lists motifs that fill
+ * less than half the box ordered, on a cut job or a combined sheet: #1326's
+ * TEAM WALLIN, 43 × 8 cm ordered, went as 8 × 1.5 cm. Safe to run twice; the
+ * second run finds the files already stamped.
+ */
+export async function preparePrintFiles(shopDomain: string, shopifyOrderId: string): Promise<PreparedFiles> {
+  const jobs = await loadOrder(shopDomain, shopifyOrderId);
+  if (jobs.length === 0) return { ok: false, error: "No print jobs on this order." };
+
+  const warnings: string[] = [];
+  const small: string[] = [];
+  for (const job of jobs) {
+    try {
+      const check = await setPrintSize(job.id);
+      if (check.warning) warnings.push(check.warning);
+      if (check.small) small.push(check.small);
+    } catch (error) {
+      return {
+        ok: false,
+        error: `Could not set the print size in the ${cm(job.widthMm)} × ${cm(job.heightMm)} cm file, nothing was sent: ${(error as Error).message}`,
+      };
+    }
+  }
+  small.push(...(await smallOnCombinedSheets(jobs.filter((j) => j.kind === "gang_sheet").map((j) => j.id))));
+  return { ok: true, warnings, small };
+}
+
+/**
+ * A combined sheet's motifs against the box each cut job ordered. The sheet
+ * holds one image per job: the job's own file, or the motif drawn or turned
+ * for it under the job's key (placeMotif).
+ */
+async function smallOnCombinedSheets(sheetIds: string[]): Promise<string[]> {
+  if (sheetIds.length === 0) return [];
+  const sources = await prisma.gangSheet.findMany({
+    where: { mergedIntoId: { in: sheetIds } },
+    include: { images: { orderBy: { createdAt: "asc" }, take: 1, select: { originalUrl: true, originalFilename: true } } },
+  });
+  if (sources.length === 0) return [];
+  const images = await prisma.gangSheetImage.findMany({
+    where: { gangSheetId: { in: sheetIds } },
+    select: { gangSheetId: true, originalUrl: true, displayWidth: true, displayHeight: true },
+  });
+  const small: string[] = [];
+  for (const job of sources) {
+    const keys = [`exports/${job.id}/merge-motif.png`, job.images[0]?.originalUrl];
+    const image = images.find((i) => i.gangSheetId === job.mergedIntoId && keys.includes(i.originalUrl));
+    if (!image?.displayWidth || !image.displayHeight || !job.widthMm || !job.heightMm) continue;
+    const fill = (image.displayWidth * image.displayHeight) / (job.widthMm * job.heightMm);
+    if (fill >= SMALL_MOTIF_FILL) continue;
+    small.push(
+      `${cm(job.widthMm)} × ${cm(job.heightMm)} cm ordered, but the motif on the combined sheet is only ${cm(image.displayWidth)} × ${cm(image.displayHeight)} cm, ${Math.round(fill * 100)} % of it (${job.lineQuantity || 1} st, ${job.images[0]?.originalFilename || "motif"}).`,
+    );
+  }
+  return small;
+}
+
+/** What the order page says when small motifs stop the send. */
+export function smallMotifErrors(small: string[]): string[] {
+  return [
+    ...small,
+    "Nothing was booked or sent. Check the motif and the size the customer ordered (and their comment). If the size is right, tick “Send anyway”.",
+  ];
 }
 
 export async function sendOrderToPrintShop(options: {
@@ -370,23 +442,17 @@ export async function sendOrderToPrintShop(options: {
   to: string;
   message?: string;
   notifyCustomer?: boolean;
+  /** Send even when a motif fills less than half its box. */
+  allowSmall?: boolean;
+  /** preparePrintFiles already run for this send. */
+  prepared?: PreparedFiles;
 }): Promise<SendToPrintShopResult> {
-  const jobs = await loadOrder(options.shopDomain, options.shopifyOrderId);
-  if (jobs.length === 0) return { ok: false, errors: ["No print jobs on this order."] };
-
-  // They print the size the file says, so no file leaves without the right one.
-  const warnings: string[] = [];
-  for (const job of jobs) {
-    try {
-      const warning = await setPrintSize(job.id);
-      if (warning) warnings.push(warning);
-    } catch (error) {
-      return {
-        ok: false,
-        errors: [`Could not set the print size in the ${cm(job.widthMm)} × ${cm(job.heightMm)} cm file, nothing was sent: ${(error as Error).message}`],
-      };
-    }
+  const prepared = options.prepared ?? (await preparePrintFiles(options.shopDomain, options.shopifyOrderId));
+  if (!prepared.ok) return { ok: false, errors: [prepared.error] };
+  if (prepared.small.length > 0 && !options.allowSmall) {
+    return { ok: false, errors: smallMotifErrors(prepared.small), smallMotifs: true };
   }
+  const warnings = prepared.warnings;
   const sheets = await loadOrder(options.shopDomain, options.shopifyOrderId);
   const first = sheets[0];
 

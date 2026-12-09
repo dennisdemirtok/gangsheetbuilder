@@ -279,6 +279,31 @@ const MAX_PRINT_DPI = 1200;
 /** Just over the cap keeps its own pixels: #1204's A5 sheets were 1200.7 DPI. */
 const KEEP_DPI_UP_TO = MAX_PRINT_DPI * 1.05;
 
+/** How much of a box a motif fills, 0–1, when it is as large as fits. */
+export function boxFill(motif: { width: number; height: number }, box: { widthMm: number; heightMm: number }): number {
+  if (!motif.width || !motif.height || !box.widthMm || !box.heightMm) return 1;
+  const k = Math.min(box.widthMm / motif.width, box.heightMm / motif.height);
+  return (motif.width * k * motif.height * k) / (box.widthMm * box.heightMm);
+}
+
+/**
+ * Whether a motif should lie turned a quarter in its ordered box: turned, it
+ * fills the box far better than as it is.
+ *
+ * #1326's PDF had TEAM WALLIN standing, 8 × 43.5 cm. The customer ordered
+ * 43 × 8 cm and wrote "texten ska vara vågrätt"; kept standing it fitted the
+ * box at 8 × 1.5 cm, 3 % of it, and printed that. A cut piece is the same
+ * piece whichever way it lies on the film, so the turn changes nothing but
+ * the size, and the size is then the one ordered. Only a clear case turns: a
+ * box roughly the motif's shape turned, which it fills at least twice as well
+ * as unturned. A 10 × 8 box for an 8 × 10 motif stays as it is.
+ */
+export function turnToFit(motif: { width: number; height: number }, box: { widthMm: number; heightMm: number }): boolean {
+  const asIs = boxFill(motif, box);
+  const turned = boxFill({ width: motif.height, height: motif.width }, box);
+  return turned >= 0.8 && turned >= asIs * 2;
+}
+
 /**
  * A cut job's picture as the print file: a PNG that measures exactly the size
  * the customer ordered, never another.
@@ -302,6 +327,9 @@ const KEEP_DPI_UP_TO = MAX_PRINT_DPI * 1.05;
  * file still measures the box. `motifWidthMm` / `motifHeightMm` say what
  * part of it is the picture. `changed` is false when the file already says
  * all this.
+ *
+ * A picture that fills the box far better turned a quarter is turned first
+ * (see turnToFit), and `turned` says so.
  */
 export async function fitToPrintSize(
   buffer: Buffer,
@@ -315,16 +343,28 @@ export async function fitToPrintSize(
   heightMm: number;
   motifWidthMm: number;
   motifHeightMm: number;
+  turned: boolean;
 }> {
   const open = (input: Buffer) => sharp(input, { limitInputPixels: false });
   const original = await open(buffer).metadata();
   // The profile goes along: dropped here, a 16-bit PNG's colours were
   // recomputed wrongly. #1204's orange [254,138,91] became [238,144,101] and
   // its lilac lost blue in the file sent to Poland.
-  const upright = await open(buffer).rotate().keepIccProfile().png().toBuffer();
-  const { width, height } = await open(upright).metadata();
-  const whole = { left: 0, top: 0, width, height };
-  const art = options.trimMargin ? await artworkBox(upright) : whole;
+  let upright = await open(buffer).rotate().keepIccProfile().png().toBuffer();
+  let { width, height } = await open(upright).metadata();
+  let whole = { left: 0, top: 0, width, height };
+  let art = options.trimMargin ? await artworkBox(upright) : whole;
+
+  const turned = turnToFit(art, box);
+  if (turned) {
+    // Cut first, then turned, in two steps: sharp orders one pipeline's
+    // extract and rotate its own way.
+    if (art !== whole) upright = await open(upright).extract(art).keepIccProfile().png().toBuffer();
+    upright = await open(upright).rotate(-90).keepIccProfile().png().toBuffer();
+    ({ width, height } = await open(upright).metadata());
+    whole = { left: 0, top: 0, width, height };
+    art = whole;
+  }
 
   const boxInches = { width: box.widthMm / 25.4, height: box.heightMm / 25.4 };
   const dpi = Math.max(art.width / boxInches.width, art.height / boxInches.height);
@@ -345,10 +385,16 @@ export async function fitToPrintSize(
     heightMm: box.heightMm,
     motifWidthMm: (picture.width / outDpi) * 25.4,
     motifHeightMm: (picture.height / outDpi) * 25.4,
+    turned,
   };
 
   const asIs =
-    art === whole && picture.width === width && picture.height === height && canvas.width === width && canvas.height === height;
+    !turned &&
+    art === whole &&
+    picture.width === width &&
+    picture.height === height &&
+    canvas.width === width &&
+    canvas.height === height;
   if (original.format === "png" && asIs && Math.abs((original.density ?? 0) / outDpi - 1) < 0.001) {
     return { ...sizes, png: buffer, changed: false };
   }

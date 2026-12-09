@@ -73,7 +73,7 @@ interface SheetShippingFields {
   shippedAt?: string | null;
 }
 
-type ActionData = { success?: boolean; errors?: string[]; notice?: string };
+type ActionData = { success?: boolean; errors?: string[]; notice?: string; smallMotifs?: boolean };
 
 export function BwsShippingCard({
   sheet,
@@ -109,6 +109,8 @@ export function BwsShippingCard({
   const [message, setMessage] = useState("");
   const [notify, setNotify] = useState(!sheet.productionMailSentAt);
   const [showResend, setShowResend] = useState(false);
+  // Shown once a send was stopped for a motif far smaller than ordered.
+  const [allowSmall, setAllowSmall] = useState(false);
   // A pickup booked by hand in the BWS portal, registered with its label.
   const [manual, setManual] = useState(false);
   const [manualBooking, setManualBooking] = useState("");
@@ -131,6 +133,7 @@ export function BwsShippingCard({
     if (fetcher.state === "idle" && fetcher.data?.success) {
       setMessage("");
       setShowResend(false);
+      setAllowSmall(false);
     }
   }, [fetcher.state, fetcher.data]);
 
@@ -155,6 +158,7 @@ export function BwsShippingCard({
         to,
         message,
         notifyCustomer: notify ? "1" : "0",
+        allowSmall: allowSmall ? "1" : "0",
       },
       { method: "post" },
     );
@@ -419,6 +423,13 @@ export function BwsShippingCard({
 
         {(!sheet.sentToPrintShopAt || showResend) && (
           <BlockStack gap="200">
+            {(fetcher.data?.smallMotifs || allowSmall) && (
+              <Checkbox
+                label="Send anyway: I have checked the motif sizes above"
+                checked={allowSmall}
+                onChange={setAllowSmall}
+              />
+            )}
             <Button
               variant="primary"
               fullWidth

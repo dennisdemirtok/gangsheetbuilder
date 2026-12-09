@@ -1,7 +1,15 @@
 import sharp from "sharp";
 import prisma from "../db.server";
 import { downloadFile, uploadFile } from "./r2.server";
-import { artworkBox, convertToRaster, eightBitPicture, fitToPrintSize, isBlank, svgTextFonts } from "./image-processing.server";
+import {
+  artworkBox,
+  convertToRaster,
+  eightBitPicture,
+  fitToPrintSize,
+  isBlank,
+  svgTextFonts,
+  turnToFit,
+} from "./image-processing.server";
 import { motifRaster } from "./motif-cleanup.server";
 
 /**
@@ -167,11 +175,22 @@ export async function drawForPrint(
   const lookDpi = (96 * 1500) / Math.max(first.width, first.height);
 
   const art = await artworkBox(await motifRaster(buffer, name, lookDpi));
-  const mmPerPx = Math.min(box.widthMm / art.width, box.heightMm / art.height);
+  // Drawn upright, at the resolution of the size it prints at: a motif that
+  // will lie turned in its box (turnToFit) is sized by the box turned. #1326's
+  // standing text drawn for the box as it was would be 111 DPI at 43 cm.
+  const fit = turnToFit(art, box) ? { widthMm: box.heightMm, heightMm: box.widthMm } : box;
+  const mmPerPx = Math.min(fit.widthMm / art.width, fit.heightMm / art.height);
   const squareInches = ((art.width * mmPerPx) / 25.4) * ((art.height * mmPerPx) / 25.4);
   const dpi = Math.max(300, Math.min(600, Math.sqrt(MAX_VECTOR_PIXELS / squareInches)));
   return motifRaster(buffer, name, (lookDpi * dpi * mmPerPx) / 25.4);
 }
+
+/**
+ * A motif filling less of its ordered box than this stops "Send to print
+ * shop" until someone ticks "send anyway". #1326's TEAM WALLIN filled 3 % of
+ * its 43 × 8 cm and went to print two minutes after the combine had noted it.
+ */
+export const SMALL_MOTIF_FILL = 0.5;
 
 /**
  * Make a cut job's print file measure the size the job says, just before it
@@ -184,11 +203,14 @@ export async function drawForPrint(
  * The file always measures the size ordered, and the job's size stays as the
  * customer ordered it (see fitToPrintSize).
  *
- * Returns what we should know: a vector that had to stay as it is (such a
- * file can still be fine in their software, so it does not stop the order),
- * or a picture of another shape than the box, which fills only part of it.
+ * Returns what we should know. `warning`: a vector that had to stay as it is
+ * (such a file can still be fine in their software, so it does not stop the
+ * order), or a picture of another shape than the box, which fills only part
+ * of it. `small`: the motif fills less than half the box ordered, which stops
+ * the send until someone has looked (see SMALL_MOTIF_FILL).
  */
-export async function setPrintSize(jobId: string): Promise<string | null> {
+export async function setPrintSize(jobId: string): Promise<{ warning: string | null; small: string | null }> {
+  const none = { warning: null, small: null };
   const job = await prisma.gangSheet.findUniqueOrThrow({
     where: { id: jobId },
     include: {
@@ -197,31 +219,47 @@ export async function setPrintSize(jobId: string): Promise<string | null> {
     },
   });
   const file = job.exports[0];
-  if (job.kind !== "cut" || !job.widthMm || !job.heightMm || !file) return null;
+  if (job.kind !== "cut" || !job.widthMm || !job.heightMm || !file) return none;
   const format = file.format.toLowerCase();
   const vector = isVectorFormat(format);
-  if (!vector && !RASTER.has(format)) return null;
+  if (!vector && !RASTER.has(format)) return none;
 
   const ordered = `${job.widthMm / 10} × ${job.heightMm / 10} cm`;
   let picture = await downloadFile(file.url);
   if (vector) {
     // The server has none of the customer's fonts (#1154 printed symbols).
     if (format === "svg" && svgTextFonts(picture)) {
-      return `The ${ordered} SVG has text that is not outlined, so it went as it is, with the size in the email.`;
+      return { ...none, warning: `The ${ordered} SVG has text that is not outlined, so it went as it is, with the size in the email.` };
     }
     try {
       picture = await drawForPrint(picture, format, job);
       if (await isBlank(picture)) throw new Error("it drew nothing");
     } catch (error) {
       console.warn(`[job-file] Could not draw ${file.url}:`, (error as Error).message);
-      return `The ${ordered} ${format.toUpperCase()} could not be drawn here, so it went as it is, with the size in the email.`;
+      return {
+        ...none,
+        warning: `The ${ordered} ${format.toUpperCase()} could not be drawn here, so it went as it is, with the size in the email.`,
+      };
     }
   }
 
   // The file always measures the size ordered; the job's size is never
   // changed here. #1204's A5 sheets became 14.4 × 21 cm when it was.
   const fitted = await fitToPrintSize(picture, job, { trimMargin: vector });
-  if (!vector && !fitted.changed) return null;
+
+  // How much of the box is motif, read from the file itself: a file stamped
+  // on an earlier try is padded with transparency and still tells.
+  const canvas = await sharp(fitted.png, { limitInputPixels: false }).metadata();
+  const art = await artworkBox(fitted.png);
+  const fill = canvas.width && canvas.height ? (art.width * art.height) / (canvas.width * canvas.height) : 1;
+  const artMm = canvas.width && canvas.height
+    ? `${((art.width / canvas.width) * job.widthMm / 10).toFixed(1)} × ${((art.height / canvas.height) * job.heightMm / 10).toFixed(1)} cm`
+    : "";
+  const small =
+    fill < SMALL_MOTIF_FILL
+      ? `${ordered} ordered, but the motif in the file is only ${artMm}, ${Math.round(fill * 100)} % of it (${job.lineQuantity || 1} st, ${(job.images[0]?.originalFilename || "motif")}).`
+      : null;
+  if (!vector && !fitted.changed) return { ...none, small };
 
   // A picture of another shape than the box prints as large as fits, the rest
   // of the box transparent. Worth a look before the print shop gets it.
@@ -235,13 +273,16 @@ export async function setPrintSize(jobId: string): Promise<string | null> {
       gangSheetId: jobId,
       author: job.shopDomain,
       body: `Print size set in the file: ${ordered} at ${Math.round(fitted.dpi)} DPI${
-        otherShape ? ` (the picture is ${motif} of it, the rest transparent)` : ""
-      } · was ${file.url}`,
+        fitted.turned ? ", the motif turned a quarter to fit the size ordered" : ""
+      }${otherShape ? ` (the picture is ${motif} of it, the rest transparent)` : ""} · was ${file.url}`,
     },
   });
-  return otherShape
-    ? `The ${ordered} file is the size ordered, but the picture has another shape: it fills ${motif} of it and the rest is transparent.`
-    : null;
+  return {
+    small,
+    warning: otherShape
+      ? `The ${ordered} file is the size ordered, but the picture has another shape: it fills ${motif} of it and the rest is transparent.`
+      : null,
+  };
 }
 
 /**
