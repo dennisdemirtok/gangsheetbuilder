@@ -11,6 +11,7 @@ import { BUSINESS_ACCOUNT_URL, minOrderKr } from "../../services/shopSettings";
 import { renderSheetThumbnail } from "../../utils/sheetDrawing";
 import { getEditTargets, removeCartLinesForSheets } from "../../services/cart";
 import { getPerDecimeterVariant } from "../../services/storefrontPrices";
+import { VolumeNote } from "../PriceDisplay/VolumeNote";
 import { getDpiColor } from "../../utils/units";
 import { theme } from "../../styles/theme";
 
@@ -374,6 +375,10 @@ export function ReadySheetModal({ onClose }: { onClose: () => void }) {
                 </span>
                 <span style={S.totalValue}>{total} kr</span>
               </div>
+              <VolumeNote
+                metres={sheets.reduce((n, s) => n + (billedDecimeters(s.meters) / 10) * s.qty, 0)}
+                sheetsTotal={perDm ? total : null}
+              />
             </>
           )}
 

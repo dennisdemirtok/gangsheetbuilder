@@ -111,6 +111,7 @@
     data-currency="{{ shop.currency }}"
     data-min-order="{{ block.settings.min_order | default: 300 }}"
     data-b2b="{% if customer.b2b? %}true{% else %}false{% endif %}"
+    data-volume-tiers="{{ block.settings.volume_tiers | escape }}"
     style="width: 100vw; height: 100vh; overflow: hidden;"
   >
     <div id="gangsheet-loading" style="display: flex; align-items: center; justify-content: center; height: 100vh; background: #f7f9fb;">
@@ -272,6 +273,12 @@
       "label": "Minsta ordervärde (kr)",
       "info": "Visas i buildern vid Lägg i varukorg och i texten för färdiga ark. Samma belopp som temats spärr i varukorgen (Temainställningar, Minsta ordervärde). Företagskunder ser den inte.",
       "default": 300
+    },
+    {
+      "type": "text",
+      "id": "volume_tiers",
+      "label": "Mängdpris per meter",
+      "info": "Meter:kr per meter, t.ex. 20:180, 50:150. Visas vid Lägg i varukorg. Rabatten dras av automatiska rabatter i Shopify, som måste ha samma siffror. Tomt = visas inte. Företagskunder ser det inte."
     }
   ]
 }

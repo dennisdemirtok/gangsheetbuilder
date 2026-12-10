@@ -33,6 +33,7 @@ import { showToast } from "../../utils/toast";
 import { lengthThatReaches, shortfallFor, useBuilderCartTotal, type Shortfall } from "../../services/minOrder";
 import { sheetForHeight } from "../../config/sheets";
 import { MinOrderNote } from "./MinOrderNote";
+import { VolumeNote } from "./VolumeNote";
 
 /**
  * From "Lägg i varukorg" to the cart, in steps the customer can follow:
@@ -322,6 +323,13 @@ export function AddToCartButton() {
     Math.max(1, sheets[activeSheetIndex]?.quantity || 1) === 1 &&
     sheets.every((s, i) => i === activeSheetIndex || (s.savedImages?.length || 0) === 0);
   const longer = shortfall && singleSheet ? lengthThatReaches(sheetSize.heightMm, inCart) : null;
+  // Metres of film in this order, every sheet with designs × its copies.
+  const orderMetres = sheets.reduce((sum, s, i) => {
+    const active = i === activeSheetIndex;
+    if ((active ? images.length : s.savedImages?.length || 0) === 0) return sum;
+    const heightMm = active ? sheetSize.heightMm : (s.sheetSize ?? sheetSize).heightMm;
+    return sum + (heightMm / 1000) * Math.max(1, s.quantity || 1);
+  }, 0);
 
   return (
     <>
@@ -351,6 +359,8 @@ export function AddToCartButton() {
         />
       )}
       {phase.kind === "added" && <AddedDialog jobs={phase.jobs} name={phase.name} shortfall={phase.shortfall} />}
+
+      {!shortfall && !busy && hasAnyImages && <VolumeNote metres={orderMetres} sheetsTotal={totalPrice} />}
 
       {shortfall && !busy && (
         <MinOrderNote
