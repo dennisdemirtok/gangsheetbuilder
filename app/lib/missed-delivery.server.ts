@@ -384,6 +384,30 @@ export function missedDeliveryMail(input: MissedDeliveryMailInput) {
   const td = `font-family:${FONT};`;
   const label = `font-size:12px;font-weight:700;letter-spacing:0.5px;text-transform:uppercase;color:#111111;padding-bottom:6px;`;
 
+  /*
+   * The courier only leaves a parcel at an empty house against a note on the
+   * door: tracking number, where to leave it, name in print and signature
+   * (BWS, 2026-12-01). Customers kept telling us or FedEx online instead,
+   * which FedEx does not act on (#1332). Same box as the shipping mail.
+   */
+  const noteName = (address.name || input.customerName || "").trim();
+  const doorNoteIntro =
+    "Sätt upp en lapp på ytterdörren, så kan budet lämna paketet fast du inte är hemma. En handskriven lapp går bra. Skriv så här:";
+  const doorNoteAfter =
+    "Skriv var paketet får stå, ditt namn i klartext och din signatur. Paketet lämnas då utan kvittens och på din egen risk.";
+  const doorNoteHtml = trackingNumber
+    ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td class="pad" style="${td}padding:0 40px 36px;">
+    <div style="font-size:20px;font-weight:700;letter-spacing:-0.3px;color:#000000;padding-bottom:12px;">Inte hemma nästa gång?</div>
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#f4f3f1" style="background:#f4f3f1;border-radius:14px;"><tr><td style="${td}padding:20px;font-size:14px;line-height:1.6;color:#333333;">
+      ${esc(doorNoteIntro)}
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:12px;"><tr>
+        <td bgcolor="#ffffff" style="${td}background:#ffffff;border:1px dashed #b9b4ac;border-radius:8px;padding:14px 16px;font-size:15px;line-height:1.7;color:#111111;">Spårningsnummer: <strong>${esc(trackingNumber)}</strong><br>Ställ paketet vid ytterdörren.${noteName ? `<br>${esc(noteName)}` : ""}<br><span style="color:#8a857d;font-style:italic;">din signatur</span></td>
+      </tr></table>
+      <div style="margin-top:10px;font-size:13px;line-height:1.6;color:#555555;">${esc(doorNoteAfter)}</div>
+    </td></tr></table>
+  </td></tr></table>`
+    : "";
+
   const html = `<!doctype html>
 <html lang="sv">
 <head>
@@ -434,6 +458,7 @@ body{margin:0;padding:0;background:#f4f3f1;-webkit-text-size-adjust:100%;}
           <td style="${td}padding:8px 20px 20px 0;font-size:14px;line-height:1.6;color:#333333;"><strong style="color:#111111;">Eller hör av dig till oss.</strong> ${esc(step2)}</td></tr>
     </table>
   </td></tr></table>
+  ${doorNoteHtml}
 
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td class="pad" style="${td}padding:0 40px 36px;">
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-top:1px solid #ececec;"><tr>
@@ -486,6 +511,18 @@ body{margin:0;padding:0;background:#f4f3f1;-webkit-text-size-adjust:100%;}
     ...(trackingUrl ? [`   ${trackingUrl}`] : []),
     `2. Eller hör av dig till oss. ${step2}`,
     "",
+    ...(trackingNumber
+      ? [
+          "Inte hemma nästa gång?",
+          doorNoteIntro,
+          `   Spårningsnummer: ${trackingNumber}`,
+          "   Ställ paketet vid ytterdörren.",
+          ...(noteName ? [`   ${noteName}`] : []),
+          "   (din signatur)",
+          doorNoteAfter,
+          "",
+        ]
+      : []),
     ...(trackingNumber ? [`Spårningsnummer: ${trackingNumber}${carrier ? ` (${carrier})` : ""}`] : []),
     ...(addressLines.length ? ["Leveransadress:", ...addressLines] : []),
     "",
