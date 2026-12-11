@@ -7,7 +7,8 @@ import { TIERS, kr, nextTier, priceKey, tierFor, type PieceKind, type PriceList 
 import { digitGraphics, orderGraphics, planGraphics, totalsOf, type CartLine, type Graphic, type LogoPiece, type OrderProgress } from "./order";
 import { PackshotPreview, backRoomCm, textWidthCm, type PreviewLogo } from "./ShirtPreview";
 import { StylePicker } from "./NamesNumbers";
-import { DIGIT_HEIGHTS_CM, DIGIT_INKS, LOGO_WIDTHS_CM, SIZE_CHART, countDigits, digitStockKey, logoKey, parseNumbers, type TeamData } from "../team/data";
+import { DIGIT_HEIGHTS_CM, DIGIT_INKS, SIZE_CHART, countDigits, digitStockKey, logoKey, parseNumbers, type TeamData } from "../team/data";
+import { LogoSizeField, logoDims, logoPriceSteps, measureInk, sizeProperties, sizeText, type LogoSizing } from "../team/LogoSize";
 
 /**
  * "Namn och Siffror" on its product page, built like the team page:
@@ -71,9 +72,15 @@ interface Sponsor {
   id: string;
   upload: Upload | null;
   place: Place;
-  widthCm: number;
+  /** Typed width or height; the other side follows the logo. */
+  sizing: LogoSizing;
+  /** The logo's width / height, measured on the ink; null until read (or a PDF). */
+  aspect: number | null;
   qty: number;
 }
+
+/** Most a sponsor logo may measure where it goes. */
+const sponsorMax = (place: Place) => (place === "sleeve" ? { w: 8, h: 10 } : { w: 25, h: 30 });
 
 const ACCEPT = "image/png,image/jpeg,image/svg+xml,application/pdf,.eps,.ai";
 
@@ -220,9 +227,11 @@ export function NamesPage({ data }: { data: NamesPageData }) {
   }
   const digitPrice = stockDigit(0);
   if (digitCount && digitPrice) lines.push({ label: `Siffror ${numberCm} cm, ${figure.label.toLowerCase()}`, detail: `${inkLabel.toLowerCase()}, tryckta och utklippta`, qty: digitCount, unit: digitPrice.price });
+  const sponsorDims = (sp: Sponsor) => logoDims(sp.sizing, sp.aspect);
   sponsors.forEach((sp, i) => {
-    const p = logoPrice(sp.widthCm);
-    if (p && sp.qty && sp.upload) lines.push({ label: `Sponsorlogga ${i + 1}`, detail: `${sp.widthCm} cm, ${PLACES.find((x) => x.id === sp.place)!.label.toLowerCase()}`, qty: sp.qty, unit: p.price });
+    const d = sponsorDims(sp);
+    const p = logoPrice(d.widthCm);
+    if (p && sp.qty && sp.upload) lines.push({ label: `Sponsorlogga ${i + 1}`, detail: `${sizeText(d)}, ${PLACES.find((x) => x.id === sp.place)!.label.toLowerCase()}`, qty: sp.qty, unit: p.price });
   });
   for (const s of sizes) {
     const v = variantFor(s);
@@ -278,7 +287,7 @@ export function NamesPage({ data }: { data: NamesPageData }) {
   const roomierSize = tooWideNames.length ? (sizes.find((s) => SIZE_CHART[s] && backRoomCm(SIZE_CHART[s]!) >= tooWideNames[0]!.cm) ?? null) : null;
   const shownNameWidth = shownName ? textWidthCm(nameFamily, shownName, nameCm, "HANDE") : 0;
   const shownNumberWidth = shownNumber ? textWidthCm(numberFamily, shownNumber, numberCm) : 0;
-  const previewSponsors: PreviewLogo[] = sponsors.filter((s) => s.qty > 0).map((s) => ({ src: s.upload?.url ?? null, widthCm: s.widthCm, place: s.place }));
+  const previewSponsors: PreviewLogo[] = sponsors.filter((s) => s.qty > 0).map((s) => ({ src: s.upload?.url ?? null, widthCm: sponsorDims(s).widthCm, place: s.place }));
 
   // White shirts get black prints; picking a dark shirt again brings white back.
   const pickShirtColor = (c: string) => {
@@ -382,18 +391,20 @@ export function NamesPage({ data }: { data: NamesPageData }) {
       if (withPress && team.press) plain.push({ variantId: team.press.variantId, quantity: 1 });
       const logos: LogoPiece[] = [];
       sponsors.forEach((sp, i) => {
-        const p = logoPrice(sp.widthCm);
+        const d = sponsorDims(sp);
+        const p = logoPrice(d.widthCm);
         if (!p || !sp.qty || !sp.upload) return;
         const file = sp.upload.file;
         logos.push({
           key: `logo|sponsor|${sp.id}`,
           count: sp.qty,
           price: p,
-          widthCm: sp.widthCm,
+          widthCm: d.widthCm,
+          ...(sp.sizing.by === "height" ? { heightCm: sp.sizing.cm } : {}),
           file: async () => file,
           properties: {
             Logga: `Sponsor ${i + 1} (${file.name})`,
-            Bredd: `${sp.widthCm} cm`,
+            ...sizeProperties(d),
             Placering: PLACES.find((x) => x.id === sp.place)!.label,
             Loggrätt: "Intygad av kunden",
           },
@@ -836,11 +847,11 @@ export function NamesPage({ data }: { data: NamesPageData }) {
 
           <Step n={n()} title="Sponsortryck" aside="Tillval">
             <div style={S.small}>
-              Sponsorns logga på ryggen, bröstet eller ärmen, tryckt och utklippt med namnen. Ladda upp loggan, välj plats och bredd. PNG med genomskinlig bakgrund eller PDF ger bäst resultat.
+              Sponsorns logga på ryggen, bröstet eller ärmen, tryckt och utklippt med namnen. Ladda upp loggan, välj plats och storlek: skriv bredd eller höjd i cm, den andra följer loggan. Pris efter bredd: {logoPriceSteps(team.prices)}. PNG med genomskinlig bakgrund eller PDF ger bäst resultat.
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 10 }}>
               {sponsors.map((sp, i) => (
-                <div key={sp.id} style={{ ...S.sponsorRow, gridTemplateColumns: wide ? "56px minmax(0, 1.2fr) minmax(0, 1fr) 118px 28px" : "56px minmax(0, 1fr) 28px" }}>
+                <div key={sp.id} style={{ ...S.sponsorRow, gridTemplateColumns: wide ? "56px minmax(0, 1fr) 118px 28px" : "56px minmax(0, 1fr) 28px" }}>
                   <label style={{ ...S.thumb, cursor: "pointer" }} title="Ladda upp logga">
                     {sp.upload?.url ? <img src={sp.upload.url} alt="" style={{ maxWidth: "100%", maxHeight: "100%" }} /> : sp.upload ? "Fil" : "Ladda upp"}
                     <input
@@ -850,7 +861,9 @@ export function NamesPage({ data }: { data: NamesPageData }) {
                       onChange={(e) => {
                         const f = e.target.files?.[0];
                         if (!f) return;
-                        setSponsors((ss) => ss.map((x) => (x.id === sp.id ? { ...x, upload: toUpload(f) } : x)));
+                        const upload = toUpload(f);
+                        setSponsors((ss) => ss.map((x) => (x.id === sp.id ? { ...x, upload, aspect: null } : x)));
+                        void measureInk(upload.url).then((aspect) => setSponsors((ss) => ss.map((x) => (x.upload === upload ? { ...x, aspect } : x))));
                         e.target.value = "";
                       }}
                     />
@@ -860,25 +873,13 @@ export function NamesPage({ data }: { data: NamesPageData }) {
                     aria-label={`Placering sponsor ${i + 1}`}
                     onChange={(e) => {
                       const place = e.target.value as Place;
-                      setSponsors((ss) => ss.map((x) => (x.id === sp.id ? { ...x, place, widthCm: place === "sleeve" ? 8 : x.widthCm } : x)));
+                      setSponsors((ss) => ss.map((x) => (x.id === sp.id ? { ...x, place } : x)));
                     }}
                     style={S.input}
                   >
                     {PLACES.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.label}
-                      </option>
-                    ))}
-                  </select>
-                  <select
-                    value={sp.widthCm}
-                    aria-label={`Bredd sponsor ${i + 1}`}
-                    onChange={(e) => setSponsors((ss) => ss.map((x) => (x.id === sp.id ? { ...x, widthCm: +e.target.value } : x)))}
-                    style={{ ...S.input, ...(wide ? null : { gridColumn: "2 / 3" }) }}
-                  >
-                    {LOGO_WIDTHS_CM.filter((w) => sp.place !== "sleeve" || w <= 8).map((w) => (
-                      <option key={w} value={w}>
-                        {w} cm bred{logoPrice(w) ? ` · ${kr(logoPrice(w)!.price)}` : ""}
                       </option>
                     ))}
                   </select>
@@ -893,12 +894,24 @@ export function NamesPage({ data }: { data: NamesPageData }) {
                   >
                     ×
                   </button>
+                  <div style={{ gridColumn: wide ? "2 / 5" : "2 / 4" }}>
+                    <LogoSizeField
+                      value={sp.sizing}
+                      onChange={(sizing) => setSponsors((ss) => ss.map((x) => (x.id === sp.id ? { ...x, sizing } : x)))}
+                      aspect={sp.aspect}
+                      hasPicture={Boolean(sp.upload?.url) || !sp.upload}
+                      maxWidthCm={sponsorMax(sp.place).w}
+                      maxHeightCm={sponsorMax(sp.place).h}
+                      prices={team.prices}
+                      label={`Storlek sponsor ${i + 1}`}
+                    />
+                  </div>
                 </div>
               ))}
             </div>
             <button
               type="button"
-              onClick={() => setSponsors((ss) => [...ss, { id: Math.random().toString(36).slice(2), upload: null, place: "back", widthCm: 15, qty: players0 || 1 }])}
+              onClick={() => setSponsors((ss) => [...ss, { id: Math.random().toString(36).slice(2), upload: null, place: "back", sizing: { by: "width", cm: 15 }, aspect: null, qty: players0 || 1 }])}
               style={{ ...S.secondaryBtn, marginTop: 10 }}
             >
               + Lägg till sponsorlogga

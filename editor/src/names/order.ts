@@ -190,12 +190,14 @@ function describe(graphics: Graphic[], look: Look, rows: Row[]) {
   return { style: style.charAt(0).toUpperCase() + style.slice(1), color, list: list.length > 240 ? list.slice(0, 237) + "…" : list };
 }
 
-/** A customer's logo for the sheet (a sponsor), printed this wide. */
+/** A customer's logo for the sheet (a sponsor), printed this wide, or this high when `heightCm` is set. */
 export interface LogoPiece {
   key: string;
   count: number;
   price: Price;
   widthCm: number;
+  /** Set when the customer typed a height: printed this high, the width follows. */
+  heightCm?: number;
   file: () => Promise<File>;
   /** Cart line properties: Logga, Bredd, Placering. */
   properties: Record<string, string>;
@@ -277,7 +279,7 @@ export async function orderGraphics(
       const result = await uploadImage(await logo.file(), session, gsId);
       const w = Number(result.width) || 1;
       const h = Number(result.height) || 1;
-      const perPx = (logo.widthCm * 10) / w;
+      const perPx = logo.heightCm ? (logo.heightCm * 10) / h : (logo.widthCm * 10) / w;
       logoSizes.set(logo.key, { dbId: String(result.id), widthMm: w * perPx, heightMm: h * perPx, url: result.thumbnailUrl });
       uploadsDone++;
       onProgress({ step: "upload", done: uploadsDone, total: totalUploads });

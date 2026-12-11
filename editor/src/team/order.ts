@@ -33,6 +33,8 @@ export interface Piece {
   line?: string;
   file?: () => Promise<File>;
   widthCm?: number;
+  /** Set when the customer typed a height: printed this high, the width follows. */
+  heightCm?: number;
   text?: { spec: TextSpec; heightCm: number };
   /** The drawn file's name before the label: "siffra" for a back figure, else "nummer". */
   fileStem?: string;
@@ -135,9 +137,9 @@ export async function orderTeam(
         const result = await uploadImage(file, session, gsId);
         const w = Number(result.width) || 1;
         const h = Number(result.height) || 1;
-        // A logo is ordered by width; the server trims empty edges, so the
-        // width is applied to what it kept.
-        const perPx = mmPerPx ?? ((piece.widthCm ?? 5) * 10) / w;
+        // A logo is ordered by width or height; the server trims empty
+        // edges, so the size is applied to what it kept.
+        const perPx = mmPerPx ?? (piece.heightCm ? (piece.heightCm * 10) / h : ((piece.widthCm ?? 5) * 10) / w);
         uploaded.set(piece.key, { dbId: String(result.id), widthMm: w * perPx, heightMm: h * perPx });
         done++;
         onProgress({ step: "upload", done, total: printed.length });

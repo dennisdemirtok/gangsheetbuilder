@@ -120,7 +120,8 @@ export function splitTeamOrder(lines: TeamLine[], productTypes: Map<string, stri
       out.logos.push({
         label: prop(line, "Logga")!,
         quantity: line.quantity ?? 1,
-        width: prop(line, "Bredd"),
+        // A logo sized by height carries both sides ("6,6 cm" × "8 cm").
+        width: prop(line, "Höjd") ? `${prop(line, "Bredd")} × ${prop(line, "Höjd")}` : prop(line, "Bredd"),
         placement: prop(line, "Placering"),
       });
     } else if (prop(line, "_nn") && prop(line, "Framnummer")) {
