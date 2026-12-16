@@ -1,8 +1,10 @@
+import sharp from "sharp";
 import prisma from "../db.server";
 import { downloadFile } from "./r2.server";
 import { fileLink, linkExpiry } from "./file-links.server";
 import { sendMail, mailFrom, type MailAttachment } from "./mailer.server";
-import { isVectorFormat, setPrintSize, SMALL_MOTIF_FILL } from "./job-file.server";
+import { artworkBox } from "./image-processing.server";
+import { isVectorFormat, setPrintSize, smallMotif, vectorPage } from "./job-file.server";
 import { orderLabel, printFileName } from "./order-status";
 import { NAMES_NOTE, noteProperties, type LineProperty } from "./print-jobs";
 import { PACKAGE_CM, PICKUP_TIME, serviceLabel } from "./bws-shipping.server";
@@ -371,8 +373,8 @@ export type PreparedFiles = { ok: true; warnings: string[]; small: string[] } | 
 /**
  * Every print file of an order at the size the print shop prints, and what
  * should be looked at first. They print the size the file says, so no file
- * leaves without the right one (setPrintSize). `small` lists motifs that fill
- * less than half the box ordered, on a cut job or a combined sheet: #1326's
+ * leaves without the right one (setPrintSize). `small` lists motifs much
+ * smaller than ordered (smallMotif), on a cut job or a combined sheet: #1326's
  * TEAM WALLIN, 43 × 8 cm ordered, went as 8 × 1.5 cm. Safe to run twice; the
  * second run finds the files already stamped.
  */
@@ -401,7 +403,8 @@ export async function preparePrintFiles(shopDomain: string, shopifyOrderId: stri
 /**
  * A combined sheet's motifs against the box each cut job ordered. The sheet
  * holds one image per job: the job's own file, or the motif drawn or turned
- * for it under the job's key (placeMotif).
+ * for it under the job's key (placeMotif). What counts is what shows in it: a
+ * picture is placed whole, transparent margin and all.
  */
 async function smallOnCombinedSheets(sheetIds: string[]): Promise<string[]> {
   if (sheetIds.length === 0) return [];
@@ -414,18 +417,44 @@ async function smallOnCombinedSheets(sheetIds: string[]): Promise<string[]> {
     where: { gangSheetId: { in: sheetIds } },
     select: { gangSheetId: true, originalUrl: true, displayWidth: true, displayHeight: true },
   });
-  const small: string[] = [];
-  for (const job of sources) {
+  const placed = sources.flatMap((job) => {
     const keys = [`exports/${job.id}/merge-motif.png`, job.images[0]?.originalUrl];
     const image = images.find((i) => i.gangSheetId === job.mergedIntoId && keys.includes(i.originalUrl));
-    if (!image?.displayWidth || !image.displayHeight || !job.widthMm || !job.heightMm) continue;
-    const fill = (image.displayWidth * image.displayHeight) / (job.widthMm * job.heightMm);
-    if (fill >= SMALL_MOTIF_FILL) continue;
+    if (!image?.displayWidth || !image.displayHeight || !job.widthMm || !job.heightMm) return [];
+    return [{ job, key: image.originalUrl, widthMm: image.displayWidth, heightMm: image.displayHeight }];
+  });
+  // Four files at a time: #1063 has 47 motifs on its sheet.
+  const keys = [...new Set(placed.map((p) => p.key))];
+  const shown = new Map<string, { width: number; height: number }>();
+  for (let i = 0; i < keys.length; i += 4) {
+    await Promise.all(keys.slice(i, i + 4).map(async (key) => shown.set(key, await shownPart(key))));
+  }
+
+  const small: string[] = [];
+  for (const { job, key, widthMm, heightMm } of placed) {
+    const part = shown.get(key)!;
+    const art = { widthMm: widthMm * part.width, heightMm: heightMm * part.height };
+    const fill = await smallMotif(art, job, () => vectorPage(job.images[0]?.originalUrl));
+    if (fill === null) continue;
+    const margin = part.width < 0.98 && part.height < 0.98;
     small.push(
-      `${cm(job.widthMm)} × ${cm(job.heightMm)} cm ordered, but the motif on the combined sheet is only ${cm(image.displayWidth)} × ${cm(image.displayHeight)} cm, ${Math.round(fill * 100)} % of it (${job.lineQuantity || 1} st, ${job.images[0]?.originalFilename || "motif"}).`,
+      `${cm(job.widthMm)} × ${cm(job.heightMm)} cm ordered, but the motif on the combined sheet is only ${cm(art.widthMm)} × ${cm(art.heightMm)} cm, ${Math.round(fill * 100)} % of it${margin ? ", with an empty margin around it" : ""} (${job.lineQuantity || 1} st, ${job.images[0]?.originalFilename || "motif"}).`,
     );
   }
   return small;
+}
+
+/** How much of a picture's width and height its visible motif takes, 0–1. All of it when it cannot be read. */
+async function shownPart(key: string): Promise<{ width: number; height: number }> {
+  try {
+    const picture = await downloadFile(key);
+    const { width, height } = await sharp(picture, { limitInputPixels: false }).metadata();
+    const art = await artworkBox(picture);
+    return { width: art.width / width, height: art.height / height };
+  } catch (error) {
+    console.warn(`[print-shop-email] Could not measure ${key}:`, (error as Error).message);
+    return { width: 1, height: 1 };
+  }
 }
 
 /** What the order page says when small motifs stop the send. */

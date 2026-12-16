@@ -187,10 +187,74 @@ export async function drawForPrint(
 
 /**
  * A motif filling less of its ordered box than this stops "Send to print
- * shop" until someone ticks "send anyway". #1326's TEAM WALLIN filled 3 % of
+ * shop" until someone ticks "send anyway", unless it is as wide or high as
+ * ordered (see smallMotif). #1326's TEAM WALLIN filled 3 % of
  * its 43 × 8 cm and went to print two minutes after the combine had noted it.
  */
-export const SMALL_MOTIF_FILL = 0.5;
+const SMALL_MOTIF_FILL = 0.5;
+/** From here a side counts as filled: sizes are rounded to 0.1 cm. */
+const FULL_SIDE = 0.98;
+/**
+ * A motif shorter than this on both sides has an empty margin in its file
+ * that counted as size. #1388's back prints, ordered 24 cm wide, went on the
+ * sheet 20.7 cm wide: 53 % of the box, so the area alone said nothing.
+ * #1204's A5 sheets have 2.5 % around them on purpose.
+ */
+const SHORT_SIDE = 0.9;
+
+type BoxMm = { widthMm: number; heightMm: number };
+
+/**
+ * How much of its box a motif fills (0–1) when what shows of it is much too
+ * small for the size ordered, or null when it is as it should be.
+ *
+ * A motif as wide (or as high) as ordered can fill little of the box and
+ * still be right: the customer's height came from a page that was mostly
+ * empty, or was typed by eye. #1388's logo, ordered 13 × 7.3 cm from its
+ * artboard, is 13 × 3.6 cm. So it passes when it fills the longer side, or
+ * when the box has the shape of the vector's page (`page`, asked only when it
+ * matters). #1326's text, 8 × 1.5 cm in 43 × 8, filled just the short side of
+ * a box its page had nothing to do with, and stops.
+ */
+export async function smallMotif(
+  art: BoxMm,
+  box: BoxMm,
+  page: () => Promise<{ width: number; height: number } | null>,
+): Promise<number | null> {
+  const wide = art.widthMm / box.widthMm;
+  const high = art.heightMm / box.heightMm;
+  const fill = wide * high;
+  const most = Math.max(wide, high);
+  if (most < SHORT_SIDE) return fill;
+  if (fill >= SMALL_MOTIF_FILL) return null;
+  if (most < FULL_SIDE) return fill;
+  const filled = wide >= high ? box.widthMm : box.heightMm;
+  if (filled >= Math.max(box.widthMm, box.heightMm)) return null;
+  const shape = await page();
+  if (shape) {
+    const ratio = shape.width / shape.height;
+    // Within a millimetre: one side was worked out from the other, rounded to 0.1 cm
+    if (Math.abs(box.widthMm / ratio - box.heightMm) <= 1 || Math.abs(box.heightMm * ratio - box.widthMm) <= 1) return null;
+  }
+  return fill;
+}
+
+/** The shape of a stored vector's page; null for a picture, or when it cannot be drawn. */
+export async function vectorPage(key: string | null | undefined): Promise<{ width: number; height: number } | null> {
+  const format = (key?.split(".").pop() || "").toLowerCase();
+  if (!key || !isVectorFormat(format)) return null;
+  try {
+    const page = await motifRaster(await downloadFile(key), `motif.${format}`, 96);
+    const { width, height } = await sharp(page, { limitInputPixels: false }).metadata();
+    return width && height ? { width, height } : null;
+  } catch (error) {
+    console.warn(`[job-file] No page shape for ${key}:`, (error as Error).message);
+    return null;
+  }
+}
+
+/** How the note about a stamped file begins; it ends with the key of the file it was made from. */
+const STAMP_NOTE = "Print size set in the file";
 
 /**
  * Make a cut job's print file measure the size the job says, just before it
@@ -206,8 +270,8 @@ export const SMALL_MOTIF_FILL = 0.5;
  * Returns what we should know. `warning`: a vector that had to stay as it is
  * (such a file can still be fine in their software, so it does not stop the
  * order), or a picture of another shape than the box, which fills only part
- * of it. `small`: the motif fills less than half the box ordered, which stops
- * the send until someone has looked (see SMALL_MOTIF_FILL).
+ * of it. `small`: the motif is much smaller than ordered, which stops the
+ * send until someone has looked (see smallMotif).
  */
 export async function setPrintSize(jobId: string): Promise<{ warning: string | null; small: string | null }> {
   const none = { warning: null, small: null };
@@ -216,6 +280,12 @@ export async function setPrintSize(jobId: string): Promise<{ warning: string | n
     include: {
       exports: { orderBy: { createdAt: "desc" }, take: 1 },
       images: { select: { originalFilename: true }, take: 1 },
+      notes: {
+        where: { body: { startsWith: STAMP_NOTE } },
+        orderBy: { createdAt: "desc" },
+        take: 1,
+        select: { body: true, createdAt: true },
+      },
     },
   });
   const file = job.exports[0];
@@ -251,14 +321,19 @@ export async function setPrintSize(jobId: string): Promise<{ warning: string | n
   // on an earlier try is padded with transparency and still tells.
   const canvas = await sharp(fitted.png, { limitInputPixels: false }).metadata();
   const art = await artworkBox(fitted.png);
-  const fill = canvas.width && canvas.height ? (art.width * art.height) / (canvas.width * canvas.height) : 1;
-  const artMm = canvas.width && canvas.height
-    ? `${((art.width / canvas.width) * job.widthMm / 10).toFixed(1)} × ${((art.height / canvas.height) * job.heightMm / 10).toFixed(1)} cm`
-    : "";
-  const small =
-    fill < SMALL_MOTIF_FILL
-      ? `${ordered} ordered, but the motif in the file is only ${artMm}, ${Math.round(fill * 100)} % of it (${job.lineQuantity || 1} st, ${(job.images[0]?.originalFilename || "motif")}).`
-      : null;
+  const artMm = {
+    widthMm: (art.width / canvas.width) * job.widthMm,
+    heightMm: (art.height / canvas.height) * job.heightMm,
+  };
+  // A file stamped on an earlier try is a picture: its note says which vector it was.
+  const stamp = job.notes[0] && job.notes[0].createdAt >= file.createdAt ? job.notes[0] : null;
+  const fill = await smallMotif(artMm, job, () =>
+    vectorPage(vector ? file.url : stamp?.body.match(/ was (exports\/\S+)$/)?.[1]),
+  );
+  const margin = art.width < canvas.width * FULL_SIDE && art.height < canvas.height * FULL_SIDE;
+  const small = fill !== null
+    ? `${ordered} ordered, but the motif in the file is only ${(artMm.widthMm / 10).toFixed(1)} × ${(artMm.heightMm / 10).toFixed(1)} cm, ${Math.round(fill * 100)} % of it${margin ? ", with an empty margin around it" : ""} (${job.lineQuantity || 1} st, ${(job.images[0]?.originalFilename || "motif")}).`
+    : null;
   if (!vector && !fitted.changed) return { ...none, small };
 
   // A picture of another shape than the box prints as large as fits, the rest
@@ -272,7 +347,7 @@ export async function setPrintSize(jobId: string): Promise<{ warning: string | n
     data: {
       gangSheetId: jobId,
       author: job.shopDomain,
-      body: `Print size set in the file: ${ordered} at ${Math.round(fitted.dpi)} DPI${
+      body: `${STAMP_NOTE}: ${ordered} at ${Math.round(fitted.dpi)} DPI${
         fitted.turned ? ", the motif turned a quarter to fit the size ordered" : ""
       }${otherShape ? ` (the picture is ${motif} of it, the rest transparent)` : ""} · was ${file.url}`,
     },
