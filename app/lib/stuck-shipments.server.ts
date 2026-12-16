@@ -22,6 +22,11 @@ import { SIMULATED_PREFIX } from "./bws-shipping.server";
  * when the newest carrier event is STALLED_AFTER_DAYS old and it is not
  * delivered; that includes a FAILURE nobody followed up (#1031 said FAILURE
  * for a parcel FedEx had delivered as "Damaged").
+ *
+ * Some BWS bookings go with TNT (GE…PL numbers). Shopify gets no events at all
+ * from TNT, not even when the parcel is delivered: on 2026-12-16 five delivered
+ * TNT parcels had been called "not scanned" three mornings in a row. They are
+ * listed on their own, later, with one link that shows them all at TNT.
  */
 
 const TIMEZONE = "Europe/Stockholm";
@@ -30,6 +35,11 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const STUCK_AFTER_DAYS = 2;
 /** A scanned parcel with no new carrier event for this long has stalled. */
 const STALLED_AFTER_DAYS = 5;
+/**
+ * A TNT parcel is listed after this many days, for a look at TNT's own page.
+ * The first ones took two to six days to arrive.
+ */
+const TNT_AFTER_DAYS = 5;
 /** Older bookings are no longer followed. */
 const FOLLOW_DAYS = 45;
 /** The digest goes out at this hour (Stockholm), Monday to Friday. */
@@ -86,6 +96,15 @@ function ourFulfillments(
   );
 }
 
+/** Whether a parcel goes with TNT, from its tracking link or its GE…PL number. */
+export function isTnt(trackingUrl: string | null | undefined, trackingNumber: string | null | undefined): boolean {
+  return /\/\/(www\.)?tnt\.com\//i.test(trackingUrl || "") || /^GE\d{9}[A-Z]{2}$/i.test(cleanNumber(trackingNumber));
+}
+
+/** TNT's tracking page for several parcels at once. */
+const tntTrackingUrl = (numbers: string[]) =>
+  `https://www.tnt.com/express/en_gb/site/shipping-tools/tracking.html?searchType=con&cons=${numbers.map(encodeURIComponent).join(",")}`;
+
 const newestEvent = (f: Fulfillment): FulfillmentEvent | undefined =>
   [...f.events.nodes].sort((a, b) => b.happenedAt.localeCompare(a.happenedAt))[0];
 
@@ -123,8 +142,11 @@ export function stalledEvent(
 }
 
 export interface StuckShipment {
-  /** no_scan: FedEx never scanned it. stalled: scanned, then silent for days. */
-  kind: "no_scan" | "stalled";
+  /**
+   * no_scan: FedEx never scanned it. stalled: scanned, then silent for days.
+   * tnt: goes with TNT, so Shopify cannot tell; nothing says it is late.
+   */
+  kind: "no_scan" | "stalled" | "tnt";
   order: string;
   shopDomain: string;
   shopifyOrderId: string;
@@ -149,7 +171,8 @@ export interface StuckCheck {
 
 /**
  * Every booked order, shipped 2–45 days ago, not delivered or checked, that
- * has no carrier scan or whose carrier events stopped 5+ days ago.
+ * has no carrier scan or whose carrier events stopped 5+ days ago. TNT parcels,
+ * which never get an event, come in after TNT_AFTER_DAYS.
  */
 export async function findStuckShipments(options: { now?: Date } = {}): Promise<StuckCheck> {
   const now = options.now || new Date();
@@ -197,7 +220,9 @@ export async function findStuckShipments(options: { now?: Date } = {}): Promise<
       let kind: StuckShipment["kind"];
       let lastEvent: FulfillmentEvent | undefined;
       if (hasNoCarrierScan(fulfillments, ours)) {
-        kind = "no_scan";
+        const tnt = isTnt(sheet.trackingUrl, sheet.trackingNumber?.split(",")[0]);
+        if (tnt && now.getTime() - sheet.shippedAt!.getTime() < TNT_AFTER_DAYS * DAY_MS) continue;
+        kind = tnt ? "tnt" : "no_scan";
         lastEvent = ourFulfillments(fulfillments, ours)
           .flatMap((f) => f.events.nodes)
           .sort((a, b) => b.happenedAt.localeCompare(a.happenedAt))[0];
@@ -255,12 +280,13 @@ function adminOrderUrl(s: StuckShipment): string {
 function printShopMailto(s: StuckShipment): string | null {
   const to = process.env.PRINT_SHOP_EMAIL;
   if (!to) return null;
-  const subject = `Order ${s.order} – parcel not scanned by FedEx`;
+  const carrier = s.kind === "tnt" ? "TNT" : "FedEx";
+  const subject = `Order ${s.order} – parcel not scanned by ${carrier}`;
   const body =
     `Hi,\n\nThe parcel for order ${s.order}` +
     (s.pickupDate ? ` (pickup ${s.pickupDate})` : "") +
     (s.trackingNumber ? `, tracking ${s.trackingNumber},` : "") +
-    ` has not been scanned by FedEx yet. Was it handed to the courier, or is it still with you?\n\nThank you!`;
+    ` has not been scanned by ${carrier} yet. Was it handed to the courier, or is it still with you?\n\nThank you!`;
   return `mailto:${to.split(",")[0].trim()}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 }
 
@@ -320,7 +346,8 @@ export function stuckShipmentsMail(check: StuckCheck, now: Date) {
   const n = check.stuck.length;
   const subject = `Paket att kolla: ${n} ${n === 1 ? "order" : "ordrar"} (${check.stuck.map((s) => s.order).join(", ")})`;
 
-  const sections = [
+  const tnt = check.stuck.filter((s) => s.kind === "tnt");
+  const sections: { items: StuckShipment[]; heading: string; intro: string; link?: { url: string; label: string } }[] = [
     {
       items: check.stuck.filter((s) => s.kind === "no_scan"),
       heading: "Ingen skanning från FedEx",
@@ -335,13 +362,24 @@ export function stuckShipmentsMail(check: StuckCheck, now: Date) {
         `FedEx har skannat paketet men inget nytt har hänt på minst ${STALLED_AFTER_DAYS} dagar, och det är inte levererat. ` +
         `Fråga BWS vad som hänt, och kolla med kunden om paketet kommit fram.`,
     },
+    {
+      items: tnt,
+      heading: "Åker med TNT",
+      intro:
+        `Shopify får ingen status från TNT, så det här betyder inte att något är fel. ` +
+        `De bokades för minst ${TNT_AFTER_DAYS} dagar sedan och är troligen framme. Kolla dem på TNT:s sida.`,
+      link: {
+        url: tntTrackingUrl(tnt.map((s) => s.trackingNumber).filter((x): x is string => !!x)),
+        label: tnt.length === 1 ? "Visa paketet hos TNT" : `Visa alla ${tnt.length} hos TNT`,
+      },
+    },
   ].filter((sec) => sec.items.length);
 
   const errorNote = check.errors.length
     ? `Kunde inte kolla: ${check.errors.map((e) => `${e.order} (${e.detail})`).join("; ")}`
     : "";
   const outro =
-    `När en order är utredd: tryck "Checked – stop reminding" på orderns fraktkort i appen, ` +
+    `När en order är utredd eller levererad: tryck "Checked – stop reminding" på orderns fraktkort i appen, ` +
     `annars kommer den med i det här mejlet varje vardagsmorgon.`;
 
   const html = `<!doctype html><html lang="sv"><body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:14px;color:#111;">
@@ -349,7 +387,7 @@ ${sections
   .map(
     (sec) =>
       `<h3 style="margin:18px 0 4px;font-size:15px;">${esc(sec.heading)} (${sec.items.length})</h3>
-<p style="margin:0 0 6px;color:#333;">${esc(sec.intro)}</p>
+<p style="margin:0 0 6px;color:#333;">${esc(sec.intro)}${sec.link ? ` <a href="${esc(sec.link.url)}">${esc(sec.link.label)}</a>` : ""}</p>
 <table style="border-collapse:collapse;font-size:14px;">${sec.items.map((s) => digestRow(s, now).html).join("")}</table>`,
   )
   .join("\n")}
@@ -360,6 +398,7 @@ ${errorNote ? `<p style="color:#b00;">${esc(errorNote)}</p>` : ""}
     ...sections.flatMap((sec) => [
       `${sec.heading.toUpperCase()} (${sec.items.length})`,
       sec.intro,
+      ...(sec.link ? [`${sec.link.label}: ${sec.link.url}`] : []),
       "",
       ...sec.items.map((s) => digestRow(s, now).text),
       "",
