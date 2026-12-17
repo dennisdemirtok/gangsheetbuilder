@@ -324,19 +324,27 @@ export interface SharpenedDesign {
   height: number;
   filename: string;
   colors: string[];
+  /** White is left in the holes of a one-colour logo, and would print. */
+  whiteInside?: boolean;
 }
 
 /**
  * A pixelated flat logo traced into clean shapes and drawn again large. It
  * comes back as a new upload; nothing changes until the editor puts it in
  * place. Throws with a message to show when it cannot be done (a photo, a
- * painting).
+ * painting). `withoutWhite` draws the holes of a one-colour logo
+ * see-through, when the customer asks for it.
  */
-export async function sharpenDesign(imageId: string, useBgRemoved: boolean, longSideMm: number): Promise<SharpenedDesign> {
+export async function sharpenDesign(
+  imageId: string,
+  useBgRemoved: boolean,
+  longSideMm: number,
+  withoutWhite = false,
+): Promise<SharpenedDesign> {
   const response = await fetch(`${getBaseUrl()}/api/fix-motif`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ imageId, useBgRemoved, longSideMm }),
+    body: JSON.stringify({ imageId, useBgRemoved, longSideMm, withoutWhite }),
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.message || "Det gick inte att göra loggan skarp just nu.");

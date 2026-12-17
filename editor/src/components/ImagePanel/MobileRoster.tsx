@@ -261,8 +261,9 @@ function MoreActions({ group }: { group: ImageGroup }) {
         <SharpenCompare
           before={image.bgRemovedUrl || image.thumbnailUrl}
           after={sharpened}
-          onUse={() => {
-            placeSharpened(group, sharpened, updateGroup);
+          withoutWhite={() => sharpenGroup(group, true)}
+          onUse={(design) => {
+            placeSharpened(group, design, updateGroup);
             setSharpened(null);
           }}
           onKeep={() => setSharpened(null)}

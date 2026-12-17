@@ -184,10 +184,10 @@ export function restoreGroupBackground(
  * server, for the largest size it is placed at. Nothing changes yet: the
  * customer compares first. Throws with a message to show (a photo is refused).
  */
-export async function sharpenGroup(group: ImageGroup): Promise<SharpenedDesign> {
+export async function sharpenGroup(group: ImageGroup, withoutWhite = false): Promise<SharpenedDesign> {
   const image = group.master;
   const longSideMm = Math.max(...group.members.map((m) => Math.max(m.displayWidth, m.displayHeight)));
-  return sharpenDesign(image.dbId || image.id, Boolean(image.bgRemovedUrl), longSideMm);
+  return sharpenDesign(image.dbId || image.id, Boolean(image.bgRemovedUrl), longSideMm, withoutWhite);
 }
 
 /** Put the sharp logo in place of the design, on every copy, at the same size. */
@@ -656,7 +656,8 @@ function GroupItem({
         <SharpenCompare
           before={image.bgRemovedUrl || image.thumbnailUrl}
           after={sharpened}
-          onUse={() => applySharpened(sharpened)}
+          withoutWhite={() => sharpenGroup(group, true)}
+          onUse={applySharpened}
           onKeep={() => setSharpened(null)}
         />
       )}
@@ -667,19 +668,61 @@ function GroupItem({
 /**
  * The traced logo next to the one the customer uploaded, before anything
  * changes. Tracing redraws the shapes, so the customer chooses.
+ *
+ * White left in the holes of a one-colour logo prints as white film on a
+ * coloured garment. Some want it, so it is offered here and never taken out
+ * by itself; the By Size page asks the same.
  */
 export function SharpenCompare({
   before,
   after,
+  withoutWhite,
   onUse,
   onKeep,
 }: {
   before: string;
   after: SharpenedDesign;
-  onUse: () => void;
+  withoutWhite: () => Promise<SharpenedDesign>;
+  onUse: (design: SharpenedDesign) => void;
   onKeep: () => void;
 }) {
-  const checks = "repeating-conic-gradient(#d5d9de 0% 25%, #eef0f2 0% 50%) 50% / 14px 14px";
+  const [cleared, setCleared] = useState<SharpenedDesign | null>(null);
+  const [clearing, setClearing] = useState(false);
+  const shown = cleared ?? after;
+  const offer = Boolean(after.whiteInside) && !cleared;
+  const clearWhite = async () => {
+    setClearing(true);
+    try {
+      setCleared(await withoutWhite());
+    } catch (error) {
+      showToast((error as Error).message, "error");
+    } finally {
+      setClearing(false);
+    }
+  };
+  // White holes vanish against the light checks, before and after alike.
+  const checks = after.whiteInside
+    ? "repeating-conic-gradient(#9aa3ad 0% 25%, #b4bbc4 0% 50%) 50% / 14px 14px"
+    : "repeating-conic-gradient(#d5d9de 0% 25%, #eef0f2 0% 50%) 50% / 14px 14px";
+  const button = (label: string, onClick: () => void, primary = false) => (
+    <button
+      onClick={onClick}
+      disabled={clearing}
+      style={{
+        padding: "9px 14px",
+        border: primary ? "none" : `1px solid ${theme.border}`,
+        borderRadius: 8,
+        background: primary ? theme.accent : "transparent",
+        color: primary ? "#fff" : theme.text,
+        fontSize: 13,
+        fontWeight: primary ? 600 : 400,
+        fontFamily: theme.fontFamily,
+        cursor: clearing ? "wait" : "pointer",
+      }}
+    >
+      {label}
+    </button>
+  );
   const picture = (url: string, label: string) => (
     <div style={{ flex: 1, minWidth: 0 }}>
       <p style={{ margin: "0 0 6px", fontSize: 12, fontWeight: 600, color: theme.textDim }}>{label}</p>
@@ -718,46 +761,39 @@ export function SharpenCompare({
       >
         <h3 style={{ margin: "0 0 4px", fontSize: 16, color: theme.text }}>Vill du använda den skarpa loggan?</h3>
         <p style={{ margin: "0 0 14px", fontSize: 12.5, color: theme.textDim, lineHeight: 1.45 }}>
-          Vi har ritat om loggan med rena kanter
-          {after.colors.length > 0 ? ` i ${after.colors.length} ${after.colors.length === 1 ? "färg" : "färger"}` : ""}, så
-          den blir skarp i alla storlekar. Jämför och kontrollera att allt är med.
+          {cleared ? (
+            "Nu är allt vitt borttaget, även inuti motivet. Där syns plaggets färg i stället. Kontrollera att inget i motivet försvann."
+          ) : (
+            <>
+              Vi har ritat om loggan med rena kanter
+              {after.colors.length > 0 ? ` i ${after.colors.length} ${after.colors.length === 1 ? "färg" : "färger"}` : ""}, så
+              den blir skarp i alla storlekar. Jämför och kontrollera att allt är med.
+            </>
+          )}
         </p>
         <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
           {picture(before, "Din fil")}
-          {picture(after.thumbnailUrl, "Skarp")}
+          {picture(shown.thumbnailUrl, cleared ? "Skarp, utan vitt" : "Skarp")}
         </div>
-        <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 16, flexWrap: "wrap" }}>
-          <button
-            onClick={onKeep}
+        {offer && (
+          <p
             style={{
-              padding: "9px 14px",
-              border: `1px solid ${theme.border}`,
+              margin: "14px 0 0",
+              padding: "8px 10px",
               borderRadius: 8,
-              background: "transparent",
+              background: theme.warningBg,
+              fontSize: 12.5,
+              lineHeight: 1.45,
               color: theme.text,
-              fontSize: 13,
-              fontFamily: theme.fontFamily,
-              cursor: "pointer",
             }}
           >
-            Behåll min fil
-          </button>
-          <button
-            onClick={onUse}
-            style={{
-              padding: "9px 14px",
-              border: "none",
-              borderRadius: 8,
-              background: theme.accent,
-              color: "#fff",
-              fontSize: 13,
-              fontWeight: 600,
-              fontFamily: theme.fontFamily,
-              cursor: "pointer",
-            }}
-          >
-            Använd den skarpa
-          </button>
+            Det finns vitt kvar inuti motivet, till exempel i bokstäver eller blad, och det trycks också. Ska vi ta bort det?
+          </p>
+        )}
+        <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 16, flexWrap: "wrap" }}>
+          {button("Behåll min fil", onKeep)}
+          {button(offer ? "Använd ändå" : "Använd den skarpa", () => onUse(shown), !offer)}
+          {offer && button(clearing ? "Tar bort…" : "Ta bort vitt även inuti", () => void clearWhite(), true)}
         </div>
       </div>
     </div>

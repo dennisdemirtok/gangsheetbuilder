@@ -151,6 +151,12 @@ export type BackgroundResult =
 
 /** From this share of background colour left inside, the customer is offered removeMotifColor. */
 export const INSIDE_OFFER = 0.01;
+/**
+ * The same after sharpenLogo, for white in the holes of a one-colour logo
+ * (see whiteShutIn). The areas are clean there, so less is enough: #1400's
+ * holes were 0.9 %. The By Size page has the same limit in its block.
+ */
+export const SHARPEN_INSIDE_OFFER = 0.003;
 
 /**
  * The background around the motif made transparent, its rim cleaned (see
@@ -387,11 +393,17 @@ export type SharpenResult =
  * so a dark logo on white grows no grey outline. Each colour becomes a
  * layer covering itself and every colour above it, so the layers meet
  * without gaps however potrace rounds them.
+ *
+ * `withoutWhite` draws the holes whiteShutIn found see-through, on the
+ * customer's request. Clearing the white in the finished picture instead
+ * (removeMotifColor) leaves a light line round the holes of one over 30
+ * million pixels, which cleanRim skips: a logo 30 cm wide in the builder.
  */
 export async function sharpenLogo(
   png: Buffer,
   longSidePx: number,
   judgeAtPx = MAX_TRACE,
+  withoutWhite = false,
 ): Promise<SharpenResult> {
   const verdict = await judge(png, judgeAtPx);
   if (!verdict.ok) return verdict;
@@ -444,7 +456,11 @@ export async function sharpenLogo(
   majority(label, W, H, K);
   majority(label, W, H, K);
   const turd = Math.max(4, Math.round(N / 250_000));
-  const inside = whiteShutIn(label, W, H, centres, turd);
+  let inside = whiteShutIn(label, W, H, centres, turd);
+  if (withoutWhite && inside > 0) {
+    for (let p = 0; p < N; p++) if (label[p]! >= 0 && isWhite(centres[label[p]!]!)) label[p] = -1;
+    inside = 0;
+  }
 
   // Largest colour at the bottom.
   const area = new Array(K).fill(0);
@@ -496,12 +512,15 @@ export async function sharpenLogo(
 
 type Rgb = number[];
 
+/** As white as removeAllOfColor clears completely, so nothing is left of it. */
+const isWhite = (c: Rgb) => Math.min(...c) >= 240;
+
 /**
  * White shut in by a logo of one other colour, as a share of the logo: the
  * holes in its letters and rings, left when its background was taken off
  * from the edge. They print as white film on a coloured garment, which is
  * not always meant (#1400: R, A, B and the ring on the bucket, 0.9 %), so
- * the customer is offered removeMotifColor. Never done without asking.
+ * the customer is offered to have them see-through. Never done without asking.
  *
  * 0 when white is a colour of the logo itself: next to more than one other
  * colour, where it reaches the outside (a white outline, white letters
@@ -514,8 +533,7 @@ function whiteShutIn(label: Int8Array, W: number, H: number, centres: Rgb[], spe
   let solid = 0;
   for (let p = 0; p < N; p++) if (label[p]! >= 0) area[label[p]!]++, solid++;
   const used = [...area.keys()].filter((c) => area[c] > 0);
-  // As white as removeAllOfColor clears completely, so nothing is left of it.
-  const white = used.find((c) => Math.min(...centres[c]!) >= 240);
+  const white = used.find((c) => isWhite(centres[c]!));
   if (used.length !== 2 || white === undefined || N - solid < N * 0.02) return 0;
 
   const seen = new Uint8Array(N);

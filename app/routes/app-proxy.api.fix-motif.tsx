@@ -14,6 +14,7 @@ import {
   removeMotifColor,
   sharpenJudgeSize,
   sharpenLogo,
+  SHARPEN_INSIDE_OFFER,
   type BackgroundResult,
   type SharpenResult,
 } from "../lib/motif-cleanup.server";
@@ -24,6 +25,8 @@ import {
  * From the builder (JSON, `imageId`): the design is traced and stored as a
  * new upload, which the editor puts in place of the old one on every copy.
  * Nothing changes until the customer has seen it and chosen it.
+ * `whiteInside` in the answer says that white is left in the logo's holes;
+ * the same request with `withoutWhite` draws it with see-through holes.
  *
  * From the By Size page (multipart, `file`): the file is fixed and sent
  * back as a PNG, which the page puts in its file field. PDF, EPS and AI
@@ -72,7 +75,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   }
 };
 
-async function fixDesign(body: { imageId?: string; useBgRemoved?: boolean; longSideMm?: number }) {
+async function fixDesign(body: { imageId?: string; useBgRemoved?: boolean; longSideMm?: number; withoutWhite?: boolean }) {
   const image = body.imageId ? await prisma.gangSheetImage.findUnique({ where: { id: body.imageId } }) : null;
   if (!image) return json({ error: "not_found", message: "Motivet hittades inte." }, { status: 404 });
   const ext = (image.originalFilename.split(".").pop() || "").toLowerCase();
@@ -82,8 +85,9 @@ async function fixDesign(body: { imageId?: string; useBgRemoved?: boolean; longS
   const raster = await motifRaster(await downloadFile(sourceKey), sourceKey);
   // 600 DPI at the largest size it is placed, so it stays sharp if made larger.
   const mm = Number(body.longSideMm) > 0 ? Number(body.longSideMm) : 300;
-  const result = await sharpenLogo(raster, longSideFor(mm, 600, 2000, 8000));
-  console.log(`[fix-motif] ${image.originalFilename}: sharpen`, result.ok ? result.colors : result.reason, result.stats);
+  const withoutWhite = body.withoutWhite === true;
+  const result = await sharpenLogo(raster, longSideFor(mm, 600, 2000, 8000), undefined, withoutWhite);
+  console.log(`[fix-motif] ${image.originalFilename}: sharpen${withoutWhite ? " without white" : ""}`, result.ok ? result.colors : result.reason, result.stats);
   if (!result.ok) return refused(result);
 
   // Stored like an upload of the same session, so the sheet saves it as any design.
@@ -97,7 +101,7 @@ async function fixDesign(body: { imageId?: string; useBgRemoved?: boolean; longS
     uploadFile(originalKey, result.png, "image/png"),
     uploadFile(thumbnailKey, thumbnail, "image/webp"),
   ]);
-  const filename = `${image.originalFilename.replace(/\.[^.]+$/, "").slice(0, 120)}-skarp.png`;
+  const filename = `${image.originalFilename.replace(/\.[^.]+$/, "").slice(0, 120)}-skarp${withoutWhite ? "-utan-vitt" : ""}.png`;
   const row = await prisma.gangSheetImage.create({
     data: {
       gangSheetId: null,
@@ -122,6 +126,7 @@ async function fixDesign(body: { imageId?: string; useBgRemoved?: boolean; longS
     height: row.heightPx,
     filename,
     colors: result.colors,
+    whiteInside: result.inside >= SHARPEN_INSIDE_OFFER,
   });
 }
 
