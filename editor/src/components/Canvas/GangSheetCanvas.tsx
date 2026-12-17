@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Canvas, Control, FabricImage, FabricObject, Rect, FabricText, ActiveSelection, config, util } from "fabric";
-import { useEditorStore } from "../../store/editorStore";
+import { groupKey, useEditorStore } from "../../store/editorStore";
 import {
   mmToCanvasPx,
   canvasPxToMm,
@@ -11,11 +11,14 @@ import {
   DPI_LEVEL_COLORS,
   DPI_LEVEL_LABELS,
   DPI_THRESHOLDS,
+  cmText,
 } from "../../utils/units";
 import { printableArea } from "../../utils/layout";
+import { showToast } from "../../utils/toast";
 import { useSheetStats } from "../../utils/sheetStats";
 import { useIsMobile } from "../../utils/useIsMobile";
 import { theme } from "../../styles/theme";
+import { ADD_SIZE_LABEL } from "../ImagePanel/AddSize";
 
 /** Custom data attached to Fabric objects (not part of Fabric's typings). */
 function getObjData(obj: FabricObject | undefined | null): any {
@@ -74,6 +77,7 @@ interface Change {
   imageId: string;
   from: { x: number; y: number };
   reshaped: boolean;
+  resized: boolean;
 }
 
 /**
@@ -392,11 +396,17 @@ export function GangSheetCanvas({ hideControls = false }: { hideControls?: boole
       scaleX: number,
       scaleY: number,
     ): Change | null => {
-      const displayWidth = canvasPxToMm(widthPx * Math.abs(scaleX), scaleFactor);
-      const displayHeight = canvasPxToMm(heightPx * Math.abs(scaleY), scaleFactor);
+      const before = useEditorStore.getState().images.find((i) => i.id === imageId);
+      let displayWidth = canvasPxToMm(widthPx * Math.abs(scaleX), scaleFactor);
+      let displayHeight = canvasPxToMm(heightPx * Math.abs(scaleY), scaleFactor);
+      const resized =
+        !before ||
+        Math.abs(before.displayWidth - displayWidth) > 0.5 ||
+        Math.abs(before.displayHeight - displayHeight) > 0.5;
+      // Only moved: its exact size, not that size through pixels and back.
+      if (before && !resized) ({ displayWidth, displayHeight } = before);
       const rotation = angle;
       const { bboxW, bboxH } = rotatedBboxMm(displayWidth, displayHeight, rotation);
-      const before = useEditorStore.getState().images.find((i) => i.id === imageId);
       updateImage(imageId, {
         positionX: canvasPxToMm(centerX, scaleFactor) - bboxW / 2,
         positionY: canvasPxToMm(centerY, scaleFactor) - bboxH / 2,
@@ -408,14 +418,13 @@ export function GangSheetCanvas({ hideControls = false }: { hideControls?: boole
       return {
         imageId,
         from: { x: before.positionX, y: before.positionY },
-        reshaped:
-          Math.abs(before.displayWidth - displayWidth) > 0.5 ||
-          Math.abs(before.displayHeight - displayHeight) > 0.5 ||
-          before.rotation !== rotation,
+        reshaped: resized || before.rotation !== rotation,
+        resized,
       };
     };
 
     /**
+     * Made bigger or smaller: so is every copy of it, like from the list.
      * Made bigger or turned onto a neighbour: it moves somewhere free.
      * Dropped on another design or past the film edge: it slides to the
      * nearest free spot. Designs on top of each other used to show up only
@@ -425,7 +434,15 @@ export function GangSheetCanvas({ hideControls = false }: { hideControls?: boole
       const store = useEditorStore.getState();
       for (const c of changes) {
         if (!c) continue;
-        if (c.reshaped) store.keepClear(c.imageId);
+        if (c.resized && store.matchCopies(c.imageId)) {
+          const { images } = useEditorStore.getState();
+          const img = images.find((i) => i.id === c.imageId)!;
+          const copies = images.filter((i) => groupKey(i) === groupKey(img)).length;
+          showToast(
+            `Alla ${copies} kopior fick samma storlek, ${cmText(img.displayWidth)} × ${cmText(img.displayHeight)} cm. Vill du ha motivet i två storlekar? Välj ”${ADD_SIZE_LABEL}”.`,
+            "info",
+          );
+        } else if (c.reshaped) store.keepClear(c.imageId);
         else store.settleAfterMove(c.imageId, c.from);
       }
     };

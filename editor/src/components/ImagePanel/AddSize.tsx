@@ -1,6 +1,7 @@
 import { useState, type CSSProperties, type KeyboardEvent } from "react";
 import { useEditorStore, type ImageGroup } from "../../store/editorStore";
 import { copyDesign } from "../../services/api";
+import { MAX_COPIES } from "../../config/sheets";
 import { printableArea } from "../../utils/layout";
 import {
   calculateDisplayDpi,
@@ -16,7 +17,6 @@ import { theme } from "../../styles/theme";
 export const ADD_SIZE_LABEL = "Lägg till i en annan storlek";
 
 const MIN_WIDTH_MM = 5;
-const MAX_COUNT = 500;
 
 /**
  * "Lägg till i en annan storlek": the design once more, at a width the
@@ -65,7 +65,7 @@ export function AddSizeForm({
       setError(`Så stort får inte plats: filmen är ${cmText(filmMm)} cm bred.`);
       return;
     }
-    const n = Math.min(MAX_COUNT, Math.max(1, parseInt(count, 10) || 1));
+    const n = Math.min(MAX_COPIES, Math.max(1, parseInt(count, 10) || 1));
     setError(null);
     setBusy(true);
     try {
@@ -131,7 +131,7 @@ export function AddSizeForm({
             aria-label="Antal i den nya storleken"
             onFocus={(e) => e.target.select()}
             onChange={(e) => setCount(e.target.value.replace(/[^0-9]/g, ""))}
-            onBlur={() => setCount(String(Math.min(MAX_COUNT, Math.max(1, parseInt(count, 10) || 1))))}
+            onBlur={() => setCount(String(Math.min(MAX_COPIES, Math.max(1, parseInt(count, 10) || 1))))}
             onKeyDown={onKey}
             style={{ ...input, textAlign: "center" }}
           />

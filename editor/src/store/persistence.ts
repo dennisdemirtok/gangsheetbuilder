@@ -215,6 +215,27 @@ function pack(state: PersistedState): Packed {
   };
 }
 
+/**
+ * Every copy of a design at the first one's size, the one the sheet prints
+ * at. Until 2026-12 a copy dragged by its corner kept a size of its own on
+ * screen only; a sheet saved like that now opens as it would print.
+ */
+function evenCopies(images: any[]): any[] {
+  const first = new Map<string, any>();
+  return images.map((img) => {
+    if (!img || typeof img !== "object" || typeof img.dbId !== "string") return img;
+    const lead = first.get(img.dbId);
+    if (!lead) {
+      first.set(img.dbId, img);
+      return img;
+    }
+    const { displayWidth, displayHeight } = lead;
+    return img.displayWidth === displayWidth && img.displayHeight === displayHeight
+      ? img
+      : { ...img, displayWidth, displayHeight };
+  });
+}
+
 function unpack(packed: Packed): PersistedState {
   const blobs = packed.blobs ?? [];
   const url = (value: unknown) =>
@@ -232,11 +253,11 @@ function unpack(packed: Packed): PersistedState {
   if (!state || typeof state !== "object") return state;
   return {
     ...state,
-    images: Array.isArray(state.images) ? state.images.map(unpackImage) : state.images,
+    images: Array.isArray(state.images) ? evenCopies(state.images.map(unpackImage)) : state.images,
     sheets: Array.isArray(state.sheets)
       ? state.sheets.map((sheet: any) =>
           sheet && typeof sheet === "object" && Array.isArray(sheet.savedImages)
-            ? { ...sheet, savedImages: sheet.savedImages.map(unpackImage) }
+            ? { ...sheet, savedImages: evenCopies(sheet.savedImages.map(unpackImage)) }
             : sheet,
         )
       : state.sheets,

@@ -313,7 +313,46 @@ export async function removeBg(imageId: string, mode: "background" | "all" = "ba
   return fetchApi("/api/remove-bg", {
     method: "POST",
     body: JSON.stringify({ imageId, mode }),
+    // The guide waits for this before it builds: a dead connection must end.
+    signal: AbortSignal.timeout?.(90_000),
   });
+}
+
+/** A design cut to its artwork, as a row of its own: the old one stays as it was. */
+export interface CroppedDesign {
+  id: string;
+  originalUrl: string;
+  thumbnailUrl: string;
+  /** The same cut of the background-free version, when that is what prints. */
+  bgRemovedUrl?: string;
+  filename: string;
+  width: number;
+  height: number;
+  dpi: number;
+  /** How much of the old width and height is left, 0–1. */
+  keptWidth: number;
+  keptHeight: number;
+}
+
+/**
+ * Cut the empty margin off a design. Null when there is none. `longSideMm`
+ * is the largest size it is placed at: a vector is drawn for that, since
+ * the cut copy is a picture.
+ */
+export async function cropDesign(
+  imageId: string,
+  useBgRemoved: boolean,
+  longSideMm: number,
+): Promise<CroppedDesign | null> {
+  const data = await fetchApi("/api/crop", {
+    method: "POST",
+    body: JSON.stringify({ imageId, useBgRemoved, longSideMm }),
+  });
+  if (data.nothingToCrop) return null;
+  if (typeof data.id !== "string" || !(data.keptWidth > 0) || !(data.keptHeight > 0)) {
+    throw new Error("Servern svarade inte som väntat");
+  }
+  return data;
 }
 
 export interface SharpenedDesign {

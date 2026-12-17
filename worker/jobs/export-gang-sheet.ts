@@ -13,15 +13,8 @@ import {
   resolveRasterKey,
 } from "../../app/lib/placement";
 import { storeJobFile } from "../../app/lib/job-file.server";
-import {
-  convertToRaster,
-  eightBitPicture,
-  removeAllOfColor,
-  removeBackground,
-  renderSvg,
-  svgSizePt,
-  trimTransparentEdges,
-} from "../../app/lib/image-processing.server";
+import { eightBitPicture, removeAllOfColor, removeBackground } from "../../app/lib/image-processing.server";
+import { clearedInside, drawDesignVector, vectorKeyOf } from "../../app/lib/vector-design.server";
 
 const prisma = new PrismaClient();
 
@@ -115,6 +108,57 @@ async function renderPlacedImage(
   return processed.png().toBuffer();
 }
 
+/** One picture in its place on the canvas, in px. */
+interface Copy {
+  input: Buffer;
+  left: number;
+  top: number;
+  height: number;
+}
+
+/** The pictures on a transparent canvas. */
+function compose(copies: Copy[], width: number, height: number): sharp.Sharp {
+  return sharp({
+    create: { width, height, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
+    limitInputPixels: false,
+  }).composite(
+    copies.map(({ input, left, top }) => ({
+      input,
+      left,
+      top,
+      // Each overlay has sharp's own 268-megapixel limit; the canvas's
+      // limitInputPixels does not reach it. A ready-made sheet longer
+      // than ~3.3 m is one overlay that size: #1108's 6.3 m sheet failed
+      // every attempt and sat on "Preparing file".
+      limitInputPixels: false,
+    })),
+  );
+}
+
+const BAND_COPIES = 100;
+
+/**
+ * Many copies as a few bands across the sheet, each already composed.
+ * Every overlay costs the whole canvas, so the time grew with copies times
+ * length: 1200 logos took 37 s and 5000 many minutes. A band only costs its
+ * own height. A sheet with fewer copies is composed as it always was.
+ */
+async function inBands(copies: Copy[], width: number): Promise<Copy[]> {
+  if (copies.length <= BAND_COPIES * 3) return copies;
+  const byTop = [...copies].sort((a, b) => a.top - b.top);
+  const bands: Copy[] = [];
+  for (let i = 0; i < byTop.length; i += BAND_COPIES) {
+    const part = byTop.slice(i, i + BAND_COPIES);
+    const top = part[0]!.top;
+    const height = Math.max(...part.map((c) => c.top + c.height)) - top;
+    const input = await compose(part.map((c) => ({ ...c, top: c.top - top })), width, height)
+      .png({ compressionLevel: 2 })
+      .toBuffer();
+    bands.push({ input, left: 0, top, height });
+  }
+  return bands;
+}
+
 const MAX_MOTIF_BYTES = 200 * 1024 * 1024;
 
 /**
@@ -176,7 +220,7 @@ export async function exportGangSheetJob(data: ExportJobData): Promise<void> {
   const canvasHeightPx = mmToPx(gangSheet.heightMm);
 
   // Prepare composite inputs
-  const compositeInputs: sharp.OverlayOptions[] = [];
+  const copies: Copy[] = [];
 
   for (const image of gangSheet.images) {
     if (
@@ -200,56 +244,24 @@ export async function exportGangSheetJob(data: ExportJobData): Promise<void> {
     const targetWidth = mmToPx(image.displayWidth);
     const targetHeight = mmToPx(image.displayHeight);
 
-    // A vector (EPS/AI/PS/PDF/SVG) was rendered once at upload — EPS at its
-    // own size and 300 DPI, SVG at up to 8000 px — and cut to its artwork.
-    // Printed larger, that picture is stretched: #1024 printed a vector
-    // logo at 114 DPI. Draw it again from the vector at the size it is
-    // printed, cut the same way, and take the background off again if the
-    // customer chose that. The database points at the rendered PNG; the
-    // vector sits beside it as original.<ext> — original.pdf for an AI
-    // saved as PDF, which is how the upload stores it.
-    const ext = (image.originalFilename?.split(".").pop() || "").toLowerCase();
-    const dir = image.originalUrl.slice(0, image.originalUrl.lastIndexOf("/") + 1);
-    const storedExt = image.mimeType === "application/pdf" ? "pdf" : ext;
-    const vectorKey = ["eps", "ai", "ps", "pdf", "svg"].includes(ext) ? `${dir}original.${storedExt}` : null;
+    // Printed larger than it was rendered at upload, a vector is drawn
+    // again at the size it is printed (see drawDesignVector), and the
+    // background taken off again if the customer chose that.
+    const vectorKey = vectorKeyOf(image);
     const usesBgRemoved = Boolean(image.bgRemoved && image.bgRemovedUrl);
     const scale = image.widthPx > 0 ? targetWidth / image.widthPx : 1;
     if (vectorKey && scale > 1.05) {
       try {
-        const original = await downloadFromR2(vectorKey);
-        let render: Buffer;
-        if (ext === "svg") {
-          // The DPI the stored picture was drawn at, scaled up to the print
-          // size; at most 20 000 px on the long side. Read back, not worked
-          // out again: an SVG that failed to render at upload is stored at 72.
-          const size = await svgSizePt(original);
-          const longSideIn = (Math.max(size.width, size.height) || 1000) / 72;
-          render = await renderSvg(original, Math.min((image.dpiX || 300) * scale, 20000 / longSideIn));
-        } else {
-          const dpi = Math.min(2400, Math.ceil(300 * scale));
-          render = await convertToRaster(original, image.originalFilename || `design.${ext}`, dpi);
-        }
-        const trimmed = await trimTransparentEdges(render);
-        if (trimmed.trimmed) render = trimmed.buffer;
-
-        // Only if it is the same picture the customer placed: same shape as
-        // the stored render. Anything else prints the stored raster.
-        const meta = await sharp(render, { limitInputPixels: false }).metadata();
-        const storedRatio = image.widthPx / Math.max(1, image.heightPx);
-        const renderRatio = (meta.width || 1) / Math.max(1, meta.height || 1);
-        if (Math.abs(renderRatio - storedRatio) / storedRatio < 0.02) {
+        let render = await drawDesignVector(await downloadFromR2(vectorKey), image, scale);
+        if (render) {
           if (usesBgRemoved) {
-            render = /bg-removed-all\.png$/.test(image.bgRemovedUrl!)
+            render = clearedInside(image.bgRemovedUrl!)
               ? await removeAllOfColor(render)
               : await removeBackground(render);
           }
           buffer = render;
           console.log(
-            `[export] ${image.originalFilename}: drawn from the vector at ${meta.width}px for ${Math.round(image.displayWidth)} mm`,
-          );
-        } else {
-          console.warn(
-            `[export] ${image.originalFilename}: vector render ${renderRatio.toFixed(3)} vs placed ${storedRatio.toFixed(3)} — using the upload raster`,
+            `[export] ${image.originalFilename}: drawn from the vector, ${scale.toFixed(2)} times the upload's, for ${Math.round(image.displayWidth)} mm`,
           );
         }
       } catch (err) {
@@ -326,32 +338,19 @@ export async function exportGangSheetJob(data: ExportJobData): Promise<void> {
         continue;
       }
 
-      compositeInputs.push({
+      copies.push({
         input: fit.extract
           ? await sharp(processedBuffer, { limitInputPixels: false }).extract(fit.extract).png().toBuffer()
           : processedBuffer,
         left: fit.left,
         top: fit.top,
-        // Each overlay has sharp's own 268-megapixel limit; the canvas's
-        // limitInputPixels does not reach it. A ready-made sheet longer
-        // than ~3.3 m is one overlay that size: #1108's 6.3 m sheet failed
-        // every attempt and sat on "Preparing file".
-        limitInputPixels: false,
+        height: fit.extract?.height ?? bboxHeightPx,
       });
     }
   }
 
-  // Create canvas and composite, with 300 DPI metadata
-  const pngBuffer = await sharp({
-    create: {
-      width: canvasWidthPx,
-      height: canvasHeightPx,
-      channels: 4,
-      background: { r: 0, g: 0, b: 0, alpha: 0 },
-    },
-    limitInputPixels: false,
-  })
-    .composite(compositeInputs)
+  // Composite onto the canvas, with 300 DPI metadata
+  const pngBuffer = await compose(await inBands(copies, canvasWidthPx), canvasWidthPx, canvasHeightPx)
     .png()
     .withMetadata({ density: EXPORT_DPI })
     .toBuffer();

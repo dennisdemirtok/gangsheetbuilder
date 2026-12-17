@@ -5,9 +5,9 @@ import { authenticate } from "../shopify.server";
 import prisma from "../db.server";
 import { downloadFile, uploadFile, storageKey } from "../lib/r2.server";
 import { validateFile } from "../lib/file-validation.server";
-import { generateThumbnail } from "../lib/image-processing.server";
+import { generateThumbnail, isBlank } from "../lib/image-processing.server";
 import { resolveRasterKey } from "../lib/placement";
-import { isVectorFormat } from "../lib/job-file.server";
+import { isVectorFormat, lookAtVector } from "../lib/job-file.server";
 import {
   motifRaster,
   removeMotifBackground,
@@ -34,13 +34,17 @@ import {
  * "sharpen" (X-Motif-Inside says how much white is left in the holes of a
  * one-colour logo), "background" (from the edge; X-Motif-Inside says how
  * much of the background's colour is still shut in by the motif) or
- * "background-all" (that colour everywhere).
+ * "background-all" (that colour everywhere). "measure" changes nothing: it
+ * answers with the motif's proportions in a PDF, AI or EPS (JSON), which no
+ * browser can read. The page left those at 10 × 10 cm whatever the motif's
+ * shape, so it printed smaller than ordered and paid for.
  */
 
 const MESSAGES: Record<string, string> = {
   photo:
     "Det här ser ut som ett foto, en målning eller en färgtoning. Sådant kan inte göras skarpt automatiskt, bara platta logotyper.",
   empty: "Filen verkar vara tom.",
+  unreadable: "Vi kan inte läsa av motivets storlek i filen.",
   transparent: "Bilden har redan transparent bakgrund.",
   no_background: "Vi hittar ingen enfärgad bakgrund runt motivet att ta bort.",
   nothing_inside: "Det finns inget vitt kvar inuti motivet att ta bort.",
@@ -138,6 +142,19 @@ async function fixFile(form: FormData) {
   const filename = file.name || "motiv";
   const validation = await validateFile(buffer, filename);
   if (!validation.valid) return json({ error: "invalid", message: validation.error }, { status: 400 });
+
+  if (form.get("tool") === "measure") {
+    const unreadable = (reason: string) => json({ error: reason, message: MESSAGES[reason] }, { status: 422 });
+    if (!isVectorFormat(validation.extension)) return unreadable("unreadable");
+    try {
+      const { picture, art } = await lookAtVector(buffer, validation.extension!);
+      if (await isBlank(picture)) return unreadable("empty");
+      return json({ width: art.width, height: art.height }, { headers: { "Cache-Control": "no-store" } });
+    } catch (error) {
+      console.warn(`[fix-motif] ${filename}: could not measure:`, (error as Error).message);
+      return unreadable("unreadable");
+    }
+  }
 
   // The size chosen on the page; a vector is drawn for 300 DPI at it.
   const widthCm = Number(form.get("widthCm")) || 0;

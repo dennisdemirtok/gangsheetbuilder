@@ -14,7 +14,8 @@ import {
   cmText,
 } from "../../utils/units";
 import { freeCapacityFor, imageBbox } from "../../utils/layout";
-import { removeBg, getAppProxyUrl, sharpenDesign, type SharpenedDesign } from "../../services/api";
+import { cropDesign, removeBg, getAppProxyUrl, sharpenDesign, type SharpenedDesign } from "../../services/api";
+import { MAX_COPIES } from "../../config/sheets";
 import { theme } from "../../styles/theme";
 import { useSheetStats } from "../../utils/sheetStats";
 import { isPhoneScreenshot } from "../../utils/screenshot";
@@ -216,29 +217,48 @@ export function placeSharpened(
   showToast("Loggan är skarp nu, på alla kopior.", "success");
 }
 
-/** Trim the empty margin around a design, on every copy. Throws when it fails. */
+/**
+ * Cut the empty margin off a design, on every copy. Throws when it fails.
+ *
+ * The motif keeps the size it has on the sheet and only the margin goes.
+ * The cut file is a row of its own, which the sheet saves and prints from:
+ * the old way changed the picture on screen but printed the uncut file,
+ * squeezed into the cut one's size.
+ */
 export async function cropGroup(
   group: ImageGroup,
   updateGroup: (groupId: string, updates: Partial<EditorImage>) => void,
 ) {
-  const image = group.master;
+  const { dbId, id, bgRemovedUrl, displayWidth, displayHeight } = group.master;
+  const result = await cropDesign(dbId || id, Boolean(bgRemovedUrl), Math.max(displayWidth, displayHeight));
+  if (!result) {
+    showToast("Motivet har ingen tom kant att beskära.", "info");
+    return;
+  }
+  // As it is now: the size may have been changed meanwhile, or the design removed.
+  const now = groupImages(useEditorStore.getState().images).find((g) => g.groupId === group.groupId)?.master;
+  if (!now) return;
   const base = getAppProxyUrl();
-  const res = await fetch(`${base}/api/crop`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ imageId: image.dbId || image.id }),
-  });
-  const data = await res.json();
-  if (!data.croppedUrl) return;
-  const url = data.croppedUrl.startsWith("/") ? base + data.croppedUrl : data.croppedUrl;
+  const absolute = (url: string) => (url.startsWith("/") ? base + url : url);
+  const size = {
+    displayWidth: now.displayWidth * result.keptWidth,
+    displayHeight: now.displayHeight * result.keptHeight,
+  };
   updateGroup(group.groupId, {
-    thumbnailUrl: url,
-    originalUrl: url,
-    widthPx: data.width,
-    heightPx: data.height,
-    displayWidth: data.displayWidthMm || image.displayWidth,
-    displayHeight: data.displayHeightMm || image.displayHeight,
+    dbId: result.id,
+    filename: result.filename,
+    originalUrl: absolute(result.originalUrl),
+    thumbnailUrl: absolute(result.thumbnailUrl),
+    bgRemovedUrl: result.bgRemovedUrl ? absolute(result.bgRemovedUrl) : undefined,
+    widthPx: result.width,
+    heightPx: result.height,
+    dpiX: result.dpi,
+    dpiY: result.dpi,
+    // A picture from here on, also when it came from a vector.
+    vector: false,
+    ...size,
   });
+  showToast(`Kanten är borta. Motivet är ${cmText(size.displayWidth)} × ${cmText(size.displayHeight)} cm.`, "success");
 }
 
 function GroupItem({
@@ -566,7 +586,7 @@ function GroupItem({
               <NumberInput
                 value={group.count}
                 min={1}
-                max={500}
+                max={MAX_COPIES}
                 ariaLabel="Antal på arket"
                 onCommit={(n) => setGroupCount(group.groupId, n)}
                 style={{ ...S.input, textAlign: "center", flex: 1 }}

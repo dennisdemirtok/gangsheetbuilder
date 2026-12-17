@@ -161,6 +161,23 @@ export async function storeJobFile(options: {
 const MAX_VECTOR_PIXELS = 60_000_000;
 
 /**
+ * A look at a vector about 1500 px large: the picture, the DPI it was drawn
+ * at and where the motif is on the page. Also what the By Size page gets its
+ * proportions from (fix-motif "measure"), so a customer orders the box the
+ * motif is then drawn to fill.
+ */
+export async function lookAtVector(
+  buffer: Buffer,
+  format: string,
+): Promise<{ picture: Buffer; dpi: number; art: { left: number; top: number; width: number; height: number } }> {
+  const name = `motif.${format}`;
+  const first = await sharp(await motifRaster(buffer, name, 96), { limitInputPixels: false }).metadata();
+  const dpi = (96 * 1500) / Math.max(first.width, first.height);
+  const picture = await motifRaster(buffer, name, dpi);
+  return { picture, dpi, art: await artworkBox(picture) };
+}
+
+/**
  * A vector cut job drawn for print, with the motif at the ordered size. Its
  * page says nothing about that: logo sites hand out 2500 px squares with the
  * logo somewhere inside, so a first look finds the motif and sets the scale.
@@ -170,11 +187,7 @@ export async function drawForPrint(
   format: string,
   box: { widthMm: number; heightMm: number },
 ): Promise<Buffer> {
-  const name = `motif.${format}`;
-  const first = await sharp(await motifRaster(buffer, name, 96), { limitInputPixels: false }).metadata();
-  const lookDpi = (96 * 1500) / Math.max(first.width, first.height);
-
-  const art = await artworkBox(await motifRaster(buffer, name, lookDpi));
+  const { dpi: lookDpi, art } = await lookAtVector(buffer, format);
   // Drawn upright, at the resolution of the size it prints at: a motif that
   // will lie turned in its box (turnToFit) is sized by the box turned. #1326's
   // standing text drawn for the box as it was would be 111 DPI at 43 cm.
@@ -182,7 +195,7 @@ export async function drawForPrint(
   const mmPerPx = Math.min(fit.widthMm / art.width, fit.heightMm / art.height);
   const squareInches = ((art.width * mmPerPx) / 25.4) * ((art.height * mmPerPx) / 25.4);
   const dpi = Math.max(300, Math.min(600, Math.sqrt(MAX_VECTOR_PIXELS / squareInches)));
-  return motifRaster(buffer, name, (lookDpi * dpi * mmPerPx) / 25.4);
+  return motifRaster(buffer, `motif.${format}`, (lookDpi * dpi * mmPerPx) / 25.4);
 }
 
 /**

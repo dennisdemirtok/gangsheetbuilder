@@ -13,6 +13,13 @@ export const SHEET_WIDTH_MM = 580;
 export const MIN_SHEET_MM = 1000;
 /** Longest single sheet; more goes on a second sheet. */
 export const MAX_SHEET_MM = 10000;
+/**
+ * Most copies of one design on a sheet. The fields disagreed (500 in the
+ * list, 5000 in the guide) and the server cut everything past 2000 without
+ * a word. It refuses more than this now: MAX_PLACEMENTS in
+ * app/routes/app-proxy.api.gang-sheet.$id.tsx, keep the two the same.
+ */
+export const MAX_COPIES = 5000;
 /** Lengths come in decimetres. */
 export const SHEET_STEP_MM = 100;
 

@@ -71,6 +71,18 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
     const { canvasStateJson, filmType, widthMm, heightMm, images, status } =
       body;
 
+    // Refused before anything is stored: cut to the limit without a word,
+    // the customer paid for copies that were never printed.
+    if (Array.isArray(images) && images.some((img) => img?.placements?.length > MAX_PLACEMENTS)) {
+      return json(
+        {
+          error: `Högst ${MAX_PLACEMENTS} kopior av samma motiv får plats på ett ark. Dela upp dem på två ark.`,
+          code: "too_many_copies",
+        },
+        { status: 400 },
+      );
+    }
+
     // Update gang sheet metadata
     const updated = await prisma.gangSheet.update({
       where: { id: gangSheetId },
@@ -199,8 +211,8 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
 };
 
 
-/** Hard cap so a malformed client can't write an unbounded blob. */
-const MAX_PLACEMENTS = 2000;
+/** Most copies of one design on a sheet; MAX_COPIES in editor/src/config/sheets.ts is the same. */
+const MAX_PLACEMENTS = 5000;
 
 /**
  * Keep only well-formed {xMm, yMm} entries. Returns null when the client
@@ -211,7 +223,7 @@ function sanitizePlacements(
 ): { xMm: number; yMm: number; rotation?: number }[] | null {
   if (!Array.isArray(value)) return null;
   const out: { xMm: number; yMm: number; rotation?: number }[] = [];
-  for (const entry of value.slice(0, MAX_PLACEMENTS)) {
+  for (const entry of value) {
     if (!entry || typeof entry !== "object") continue;
     const { xMm, yMm, rotation } = entry as { xMm?: unknown; yMm?: unknown; rotation?: unknown };
     if (typeof xMm !== "number" || typeof yMm !== "number") continue;

@@ -15,7 +15,7 @@ import {
   rectsOverlap,
   type Rect,
 } from "../utils/layout";
-import { MAX_SHEET_MM, sheetForHeight, sheetLabel } from "../config/sheets";
+import { MAX_COPIES, MAX_SHEET_MM, sheetForHeight, sheetLabel } from "../config/sheets";
 import { showToast } from "../utils/toast";
 import { packSheet, type Placement } from "../utils/packing";
 import { getSheetPrice, hasStorefrontPrices } from "../services/storefrontPrices";
@@ -169,6 +169,13 @@ export interface EditorState {
     options: { dbId: string; widthMm: number; count: number },
   ) => { added: number; overflow: number; turned: number; grewTo: SheetSize | null } | null;
   resizeImage: (id: string, widthMm: number, heightMm: number, keepRatio: boolean) => void;
+  /**
+   * One copy was made bigger or smaller on the sheet: every other copy of
+   * the design follows. They print from one database row, at one size, so
+   * a copy left at another size printed at the first one's. False when the
+   * copies already agree.
+   */
+  matchCopies: (id: string) => boolean;
   /**
    * Move a design to a free spot when it now sits on another design or off
    * the film — after it was made bigger or rotated. Grows the sheet if the
@@ -606,11 +613,15 @@ export const useEditorStore = create<EditorState>()(
             groupKey(img) === groupId ? { ...img, ...updates } : img,
           ),
         }));
+        // New artwork at the same size takes the old one's place on every copy.
+        if (updates.dbId && updates.displayWidth === undefined) return;
         // A resize or rotation changes the footprint, so re-tile the group
-        // to keep it clear of everything else.
+        // to keep it clear of everything else. New artwork brought its own
+        // row, and the row is what the group goes by (groupKey).
+        const key = updates.dbId ?? groupId;
         const state = get();
-        const group = groupImages(state.images).find((g) => g.groupId === groupId);
-        if (group && group.count > 1) get().setGroupCount(groupId, group.count);
+        const group = groupImages(state.images).find((g) => g.groupId === key);
+        if (group && group.count > 1) get().setGroupCount(key, group.count);
         else if (group) get().keepClear(group.master.id);
       },
 
@@ -620,7 +631,12 @@ export const useEditorStore = create<EditorState>()(
           const group = groups.find((g) => g.groupId === groupId);
           if (!group) return state;
 
-          const wanted = Math.max(1, Math.floor(count));
+          const wanted = Math.min(MAX_COPIES, Math.max(1, Math.floor(count)));
+          if (count > MAX_COPIES) {
+            queueMicrotask(() =>
+              showToast(`Högst ${MAX_COPIES.toLocaleString("sv-SE")} kopior av samma motiv på ett ark.`, "warning"),
+            );
+          }
           const source = group.master;
           const bbox = imageBbox({ ...source, positionX: 0, positionY: 0 });
           const blockers = blockersExcept(state.images, groupId);
@@ -854,6 +870,22 @@ export const useEditorStore = create<EditorState>()(
         const group = groupImages(get().images).find((g) => g.groupId === key);
         if (group && group.count > 1) get().setGroupCount(key, group.count);
         else get().keepClear(id);
+      },
+
+      matchCopies: (id) => {
+        const { images } = get();
+        const target = images.find((img) => img.id === id);
+        if (!target) return false;
+        const key = groupKey(target);
+        const differs = images.some(
+          (img) =>
+            groupKey(img) === key &&
+            (Math.abs(img.displayWidth - target.displayWidth) > 0.01 ||
+              Math.abs(img.displayHeight - target.displayHeight) > 0.01),
+        );
+        if (!differs) return false;
+        get().resizeImage(id, target.displayWidth, target.displayHeight, false);
+        return true;
       },
 
       keepClear: (id) => {

@@ -17,6 +17,7 @@ import { freeCapacityFor, imageBbox } from "../../utils/layout";
 import { useSheetStats } from "../../utils/sheetStats";
 import { isPhoneScreenshot } from "../../utils/screenshot";
 import { showToast } from "../../utils/toast";
+import { MAX_COPIES } from "../../config/sheets";
 import { theme } from "../../styles/theme";
 import {
   WhiteBackgroundBar,
@@ -284,7 +285,7 @@ function Stepper({ value, onChange }: { value: number; onChange: (n: number) => 
   const commit = () => {
     focused.current = false;
     const n = parseInt(draft, 10);
-    if (Number.isFinite(n) && n >= 1 && n !== value) onChange(Math.min(5000, n));
+    if (Number.isFinite(n) && n >= 1 && n !== value) onChange(Math.min(MAX_COPIES, n));
     else setDraft(String(value));
   };
 

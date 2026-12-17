@@ -14,7 +14,7 @@ import { packSheet } from "../../utils/packing";
 import { SheetPreview, type PreviewPiece } from "./SheetPreview";
 import { NumberInput } from "../Fields/NumberInput";
 import { useIsMobile } from "../../utils/useIsMobile";
-import { MAX_SHEET_MM, SHEET_SIZES, SHEET_WIDTH_MM, sheetForHeight, smallestSheetFor } from "../../config/sheets";
+import { MAX_COPIES, MAX_SHEET_MM, SHEET_SIZES, SHEET_WIDTH_MM, sheetForHeight, smallestSheetFor } from "../../config/sheets";
 import { theme } from "../../styles/theme";
 import { showToast } from "../../utils/toast";
 import { isPhoneScreenshot } from "../../utils/screenshot";
@@ -427,10 +427,13 @@ export function StartWizard({ onClose }: { onClose: () => void }) {
 
   const uploading = drafts.filter((d) => d.status === "uploading").length;
   const ready = drafts.filter((d) => d.status === "ready");
+  // Built while its background was still coming off, a design went on the
+  // sheet with the white box, and the answer then reached a closed guide.
+  const clearing = ready.filter((d) => d.bgBusy).length;
   const failed = drafts.filter((d) => d.status === "failed");
 
   const handleBuild = async () => {
-    if (ready.length === 0 || !plan || uploading > 0) return;
+    if (ready.length === 0 || !plan || uploading > 0 || clearing > 0) return;
     setBusy("Placerar motiven...");
     try {
       const entries = ready.map((d) => {
@@ -524,10 +527,12 @@ export function StartWizard({ onClose }: { onClose: () => void }) {
     ? busy
     : uploading > 0
       ? `Laddar upp ${drafts.length - uploading}/${drafts.length}...`
+      : clearing > 0
+      ? "Tar bort bakgrunden..."
       : adding
         ? "Lägg till på arket"
         : "Bygg mitt ark";
-  const canBuild = Boolean(plan) && ready.length > 0 && uploading === 0 && !busy;
+  const canBuild = Boolean(plan) && ready.length > 0 && uploading === 0 && clearing === 0 && !busy;
 
   return (
     <div style={{ ...S.backdrop, ...(isMobile ? { top: 52, padding: 8 } : null) }}>
@@ -700,7 +705,7 @@ function BulkBar({
     if (Number.isFinite(w) && w > 0) setActive(null);
     onApply({
       ...(Number.isFinite(w) && w > 0 ? { widthCm: Math.min(58, Math.max(1, w)) } : {}),
-      ...(Number.isFinite(c) && c > 0 ? { count: Math.min(5000, c) } : {}),
+      ...(Number.isFinite(c) && c > 0 ? { count: Math.min(MAX_COPIES, c) } : {}),
     });
   };
   return (
@@ -905,7 +910,7 @@ function DraftRow({
                 <NumberInput
                   value={draft.count}
                   min={1}
-                  max={5000}
+                  max={MAX_COPIES}
                   live
                   ariaLabel="Antal"
                   onCommit={(count) => onChange({ count })}
