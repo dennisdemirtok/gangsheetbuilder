@@ -64,6 +64,13 @@ const MIN_DETAIL = 0.25;
 /** Enough for a colour that also outlines the motif, when its lines inside cover this much of the picture. */
 const MIN_LINEWORK = 0.1;
 const LINEWORK = 0.002;
+/**
+ * White shut in by a one-colour logo is taken for holes up to this share of
+ * it (see whiteShutIn). In 457 files customers sent, the holes in letters
+ * came to 15 % at most; above 38 % sat white text on a black shield and
+ * white letters with a black outline.
+ */
+const MAX_SHUT_IN = 0.25;
 
 /**
  * The motif as a PNG to work on: PDF, EPS and AI through Ghostscript, SVG
@@ -365,7 +372,8 @@ export interface SharpenStats {
 }
 
 export type SharpenResult =
-  | { ok: true; png: Buffer; svg: string; colors: string[]; stats: SharpenStats }
+  /** `inside`: the share of the logo that is white left in its holes; see whiteShutIn. */
+  | { ok: true; png: Buffer; svg: string; colors: string[]; inside: number; stats: SharpenStats }
   | { ok: false; reason: "photo" | "empty"; stats?: SharpenStats };
 
 /**
@@ -435,6 +443,8 @@ export async function sharpenLogo(
   for (let p = 0; p < N; p++) if (label[p] === -1 && alpha(p) >= SOLID) label[p] = nearest(p)[0];
   majority(label, W, H, K);
   majority(label, W, H, K);
+  const turd = Math.max(4, Math.round(N / 250_000));
+  const inside = whiteShutIn(label, W, H, centres, turd);
 
   // Largest colour at the bottom.
   const area = new Array(K).fill(0);
@@ -445,7 +455,6 @@ export async function sharpenLogo(
 
   const dir = await mkdtemp(join(tmpdir(), "logo-trace-"));
   try {
-    const turd = String(Math.max(4, Math.round(N / 250_000)));
     const layers: string[] = [];
     const colors: string[] = [];
     for (let r = 0; r < K; r++) {
@@ -462,7 +471,7 @@ export async function sharpenLogo(
       const input = join(dir, `layer${r}.pgm`);
       const output = join(dir, `layer${r}.svg`);
       await writeFile(input, Buffer.concat([Buffer.from(`P5\n${W} ${H}\n255\n`), pgm]));
-      await run("potrace", [input, "-s", "-o", output, "-t", turd, "-a", "1", "-O", "0.4", "--flat", "-C", hex], {
+      await run("potrace", [input, "-s", "-o", output, "-t", String(turd), "-a", "1", "-O", "0.4", "--flat", "-C", hex], {
         timeout: 30_000,
       });
       const traced = await readFile(output, "utf8");
@@ -479,13 +488,62 @@ export async function sharpenLogo(
     const { Resvg } = await import("@resvg/resvg-js");
     const fit = W >= H ? { mode: "width" as const, value: longSidePx } : { mode: "height" as const, value: longSidePx };
     const rendered = Buffer.from(new Resvg(svg, { fitTo: fit, background: "rgba(0,0,0,0)" }).render().asPng());
-    return { ok: true, png: rendered, svg, colors, stats };
+    return { ok: true, png: rendered, svg, colors, inside, stats };
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => {});
   }
 }
 
 type Rgb = number[];
+
+/**
+ * White shut in by a logo of one other colour, as a share of the logo: the
+ * holes in its letters and rings, left when its background was taken off
+ * from the edge. They print as white film on a coloured garment, which is
+ * not always meant (#1400: R, A, B and the ring on the bucket, 0.9 %), so
+ * the customer is offered removeMotifColor. Never done without asking.
+ *
+ * 0 when white is a colour of the logo itself: next to more than one other
+ * colour, where it reaches the outside (a white outline, white letters
+ * beside black ones), or when it covers more than MAX_SHUT_IN. Also 0 for a
+ * picture with its background left on: that one comes off first.
+ */
+function whiteShutIn(label: Int8Array, W: number, H: number, centres: Rgb[], speck: number): number {
+  const N = W * H;
+  const area = new Array(centres.length).fill(0);
+  let solid = 0;
+  for (let p = 0; p < N; p++) if (label[p]! >= 0) area[label[p]!]++, solid++;
+  const used = [...area.keys()].filter((c) => area[c] > 0);
+  // As white as removeAllOfColor clears completely, so nothing is left of it.
+  const white = used.find((c) => Math.min(...centres[c]!) >= 240);
+  if (used.length !== 2 || white === undefined || N - solid < N * 0.02) return 0;
+
+  const seen = new Uint8Array(N);
+  const queue = new Int32Array(area[white]);
+  let shutIn = 0;
+  let outside = 0;
+  for (let start = 0; start < N; start++) {
+    if (label[start] !== white || seen[start]) continue;
+    seen[start] = 1;
+    queue[0] = start;
+    let tail = 1;
+    let open = false;
+    for (let head = 0; head < tail; head++) {
+      const p = queue[head]!;
+      const x = p % W;
+      for (const q of [x > 0 ? p - 1 : -1, x < W - 1 ? p + 1 : -1, p - W, p + W]) {
+        if (q < 0 || q >= N || label[q] === -1) open = true;
+        else if (label[q] === white && !seen[q]) (seen[q] = 1), (queue[tail++] = q);
+      }
+    }
+    if (tail <= speck) continue; // not drawn either
+    if (open) outside += tail;
+    else shutIn += tail;
+  }
+  // A crumb of background left along the edge is no colour of the logo's own.
+  if (outside > shutIn * 0.1 || shutIn > solid * MAX_SHUT_IN) return 0;
+  return shutIn / solid;
+}
 
 /**
  * Longest side to judge a picture inside a PDF, EPS or AI at. Rendered for

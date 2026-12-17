@@ -28,8 +28,9 @@ import {
  * From the By Size page (multipart, `file`): the file is fixed and sent
  * back as a PNG, which the page puts in its file field. PDF, EPS and AI
  * included; the browser can clean only pictures it can read. `tool`:
- * "sharpen", "background" (from the edge; X-Motif-Inside says how much of
- * the background's colour is still shut in by the motif) or
+ * "sharpen" (X-Motif-Inside says how much white is left in the holes of a
+ * one-colour logo), "background" (from the edge; X-Motif-Inside says how
+ * much of the background's colour is still shut in by the motif) or
  * "background-all" (that colour everywhere).
  */
 
@@ -158,6 +159,9 @@ async function fixFile(form: FormData) {
     if (!result.ok) return refused(result);
     png = result.png;
     headers["X-Motif-Colors"] = String(result.colors.length);
+    // The page offers "background-all" on the sharpened file, which takes the white.
+    headers["X-Motif-Inside"] = result.inside.toFixed(4);
+    if (result.inside > 0) headers["X-Motif-Bg"] = "#ffffff";
   } else {
     // "background-all": the background's colour also inside the motif, which
     // the page offers when the first try leaves some (X-Motif-Inside).
