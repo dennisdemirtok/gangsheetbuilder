@@ -3,6 +3,7 @@ import { filmMetres } from "./print-jobs";
 import { normalizePhone } from "./phone";
 import { uploadFile } from "./r2.server";
 import { fulfillLineItemsWithTracking } from "./shopify-fulfillment.server";
+import { syncFreightLater } from "./freight-metafield.server";
 import {
   createBwsShipment,
   defaultPickupDate,
@@ -204,6 +205,8 @@ export async function bookOrderShipment(options: {
         shippingError: null,
       },
     });
+    // What BWS charged, onto the order in Shopify for the weekly report.
+    syncFreightLater(shopDomain, shopifyOrderId);
 
     return {
       ok: true,
@@ -360,6 +363,8 @@ export async function registerManualBooking(options: {
       ...(labelKey ? { shippingLabelKey: labelKey } : {}),
     },
   });
+  // No price from the portal, but the report should know the order was booked.
+  syncFreightLater(options.shopDomain, options.shopifyOrderId);
   return { ok: true };
 }
 

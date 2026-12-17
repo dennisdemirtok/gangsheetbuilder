@@ -3,6 +3,7 @@ import { createBwsShipment, defaultPickupDate, PICKUP_TIME, type BwsAddress } fr
 import { summarizeOrderShipment } from "./order-shipment.server";
 import { normalizePhone } from "./phone";
 import { uploadFile } from "./r2.server";
+import { syncFreightLater } from "./freight-metafield.server";
 
 /**
  * One more BWS pickup for an order that already went out once — a reprint
@@ -163,6 +164,7 @@ export async function bookExtraShipment(options: {
       shippingCurrency: result.price?.currency ?? null,
     },
   });
+  syncFreightLater(shopDomain, shopifyOrderId);
 
   // On the order's notes too, next to the rest of its history.
   const firstJob = await prisma.gangSheet.findFirst({

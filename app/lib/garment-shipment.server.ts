@@ -17,6 +17,7 @@ import { trackingUrlFor } from "./order-shipment.server";
 import { normalizePhone } from "./phone";
 import { uploadFile } from "./r2.server";
 import { fulfillLineItemsWithTracking } from "./shopify-fulfillment.server";
+import { syncFreightLater } from "./freight-metafield.server";
 
 /**
  * The clothes' own parcel: collected at Printgood in Kryspinów, not at the
@@ -130,6 +131,7 @@ export async function bookGarmentPickup(options: {
         fulfillmentError: null,
       },
     });
+    syncFreightLater(shopDomain, order.shopifyOrderId);
     return { ok: true, trackingNumbers: result.trackingNumbers };
   } catch (error) {
     return fail([`Booking aborted: ${(error as Error).message}`]).catch(() => ({
