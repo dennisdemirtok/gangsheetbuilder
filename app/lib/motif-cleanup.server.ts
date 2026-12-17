@@ -57,6 +57,13 @@ const MAX_COLORS = 8;
  * got merged into another (a yellow nose gone in the red and white).
  */
 const MAX_SPREAD = 14;
+/** From this distance to every colour of the logo, an area has a colour of its own (see missedColors). */
+const CLEAR = 60;
+/** At least this share of such a colour must be a detail of its own, not a band along an edge. */
+const MIN_DETAIL = 0.25;
+/** Enough for a colour that also outlines the motif, when its lines inside cover this much of the picture. */
+const MIN_LINEWORK = 0.1;
+const LINEWORK = 0.002;
 
 /**
  * The motif as a PNG to work on: PDF, EPS and AI through Ghostscript, SVG
@@ -380,30 +387,42 @@ export async function sharpenLogo(
 ): Promise<SharpenResult> {
   const verdict = await judge(png, judgeAtPx);
   if (!verdict.ok) return verdict;
-  const { centres, stats } = verdict;
+  const { stats } = verdict;
+  const missed = await missedColors(png, verdict.centres);
+  const centres = [...verdict.centres, ...missed.colors];
   // A small file (the ones that need this most) is drawn up smoothly first,
   // so its edges fall between its pixels instead of on their steps.
   const { data, W, H } = await rgba(png, MAX_TRACE, MIN_TRACE);
   const N = W * H;
   const K = centres.length;
+  const known = verdict.centres.length;
+  if (K > known) recentre(data, centres);
   const alpha = (p: number) => data[p * 4 + 3]!;
   const nearest = nearestColor(data, centres);
 
   // Pixels close to a colour take it; the blends between colours (and
   // against a background removed from white) take the colour of the
-  // nearest pixel that has one.
+  // nearest pixel that has one. A colour missedColors added counts only
+  // where it was found: elsewhere it is a blend that happens to match.
   const label = new Int8Array(N).fill(-1);
+  const near = new Int8Array(N).fill(-1);
   const queue = new Int32Array(N);
   let head = 0;
   let tail = 0;
   for (let p = 0; p < N; p++) {
     if (alpha(p) < SOLID) continue;
     const [c, d] = nearest(p);
-    if (d <= 28 * 28) {
-      label[p] = c;
-      queue[tail++] = p;
+    near[p] = c;
+    if (d > 28 * 28) continue;
+    if (c >= known) {
+      const x = Math.min(missed.W - 1, Math.floor((((p % W) + 0.5) * missed.W) / W));
+      const y = Math.min(missed.H - 1, Math.floor(((Math.floor(p / W) + 0.5) * missed.H) / H));
+      if (missed.core[y * missed.W + x] !== c - known + 1) continue;
     }
+    label[p] = c;
   }
+  keepDetails(data, label, near, W, H, centres, known);
+  for (let p = 0; p < N; p++) if (label[p]! >= 0) queue[tail++] = p;
   while (head < tail) {
     const p = queue[head++]!;
     const x = p % W;
@@ -513,6 +532,98 @@ function majority(label: Int8Array, W: number, H: number, K: number) {
       for (let c = 0; c < K; c++) if (counts[c]! > counts[best]!) best = c;
       label[p] = best;
     }
+  }
+}
+
+/**
+ * Areas of pixels without a label, all nearest the same colour, that take
+ * that colour instead of waiting for the nearest label:
+ *
+ * - Small details too blurred to reach their own colour anywhere. The hole
+ *   in a small "e", white in the logo but light grey here, would take the
+ *   black around it. What surrounds it is one other colour, and it is a
+ *   blend of the two; an edge has a different colour on each side.
+ * - Lines of a colour missedColors added (from `known` on) that are too thin
+ *   to be found there, when no two of the other colours blend into it.
+ */
+function keepDetails(data: Buffer, label: Int8Array, near: Int8Array, W: number, H: number, centres: Rgb[], known: number) {
+  const N = W * H;
+  const K = centres.length;
+  const least = Math.max(4, Math.round(N / 250_000));
+  const others = (c: number) => centres.filter((_, k) => k !== c);
+  const pure = centres.map((c, n) => n >= known && !others(n).some((a) => others(n).some((b) => offBlend(c, a, b) < CLEAR)));
+  const seen = new Uint8Array(N);
+  const queue = new Int32Array(N);
+  for (let start = 0; start < N; start++) {
+    if (seen[start] || near[start]! < 0 || label[start] !== -1) continue;
+    const own = near[start]!;
+    // Last: transparent, or the edge of the picture.
+    const around = new Int32Array(K + 1);
+    const color = [0, 0, 0];
+    let tail = 0;
+    seen[start] = 1;
+    queue[tail++] = start;
+    for (let head = 0; head < tail; head++) {
+      const p = queue[head]!;
+      const x = p % W;
+      for (let c = 0; c < 3; c++) color[c]! += data[p * 4 + c]!;
+      for (const q of [x > 0 ? p - 1 : -1, x < W - 1 ? p + 1 : -1, p - W, p + W]) {
+        if (q < 0 || q >= N || near[q]! < 0) around[K]!++;
+        else if (near[q] !== own || label[q] !== -1) around[near[q]!]!++;
+        else if (!seen[q]) {
+          seen[q] = 1;
+          queue[tail++] = q;
+        }
+      }
+    }
+    if (tail < least) continue;
+    let total = around[K]!;
+    let outer = own;
+    for (let c = 0; c < K; c++) {
+      if (c === own) continue;
+      total += around[c]!;
+      if (outer === own || around[c]! > around[outer]!) outer = c;
+    }
+    const mean = color.map((v) => v / tail);
+    const shutIn =
+      outer !== own &&
+      around[outer]! >= total * 0.9 &&
+      around[own]! <= around[outer]! * 0.2 &&
+      offBlend(mean, centres[own]!, centres[outer]!) < 20;
+    const line = pure[own] && around[K]! <= total * 0.1 && Math.hypot(...mean.map((v, c) => v - centres[own]![c]!)) < CLEAR;
+    if (shutIn || line) for (let k = 0; k < tail; k++) label[queue[k]!] = own;
+  }
+}
+
+/** How far `color` is from the nearest blend of `a` and `b`. */
+function offBlend(color: Rgb, a: Rgb, b: Rgb): number {
+  const ab = b.map((v, c) => v - a[c]!);
+  const length = ab.reduce((sum, v) => sum + v * v, 0);
+  const dot = ab.reduce((sum, v, c) => sum + v * (color[c]! - a[c]!), 0);
+  const t = length > 0 ? Math.max(0, Math.min(1, dot / length)) : 0;
+  return Math.hypot(...color.map((v, c) => v - a[c]! - t * ab[c]!));
+}
+
+/**
+ * Each centre moved, in place, to the mean of the pixels it stands for.
+ * Before missedColors took out #1341's gold it had pulled the white so far
+ * towards itself that pure white no longer counted as it.
+ */
+function recentre(data: Buffer, centres: Rgb[]) {
+  for (const reach of [CLEAR, 28]) {
+    const nearest = nearestColor(data, centres);
+    const sums = new Float64Array(centres.length * 4);
+    for (let p = 0; p < data.length / 4; p += 3) {
+      if (data[p * 4 + 3]! < 250) continue;
+      const [c, d] = nearest(p);
+      if (d > reach * reach) continue;
+      for (let k = 0; k < 3; k++) sums[c * 4 + k]! += data[p * 4 + k]!;
+      sums[c * 4 + 3]!++;
+    }
+    centres.forEach((_, c) => {
+      const n = sums[c * 4 + 3]!;
+      if (n > 0) centres[c] = [sums[c * 4]! / n, sums[c * 4 + 1]! / n, sums[c * 4 + 2]! / n];
+    });
   }
 }
 
@@ -749,6 +860,151 @@ function chooseColors(samples: Rgb[]): { centres: Rgb[]; flat: boolean; error: n
     if (last.error <= 12 && close >= samples.length * 0.96) return { ...last, flat: true };
   }
   return last;
+}
+
+/**
+ * Colours `centres` leave out although the motif has a coherent area of
+ * them: too small a share for chooseColors, which stops once 96 % is
+ * covered. #1400's black logo had white left in R, A, B and the ring on the
+ * bucket, 1 % of it: one colour was enough, and the holes were traced black.
+ *
+ * An area counts by its core: pixels in the middle of a 3 × 3 patch of one
+ * colour, far from every centre. A blend changes from pixel to pixel, a JPEG
+ * speck is smaller, shading drifts over the patch. What is left of blur and
+ * background leftovers is a thin band with one colour on one side and
+ * another (or nothing) on the other: the white rim round #1349's red skull,
+ * the dark ring round #1326's white letters. A hole, a nose or a line has
+ * the same on both sides, and only a colour with enough of that is added.
+ *
+ * `core` marks, at the picture's own size (W × H), where each colour was
+ * found: 1 for the first of `colors`, and so on.
+ */
+async function missedColors(png: Buffer, centres: Rgb[]): Promise<{ colors: Rgb[]; core: Uint8Array; W: number; H: number }> {
+  const { data, W, H } = await rgba(png, MAX_TRACE);
+  const N = W * H;
+  const least = Math.max(12, N / 150_000);
+  const nearest = nearestColor(data, centres);
+  const core = new Uint8Array(N);
+  let patches = 0;
+  for (let y = 1; y < H - 1; y++) {
+    for (let x = 1; x < W - 1; x++) {
+      const p = y * W + x;
+      if (data[p * 4 + 3]! < 250 || nearest(p)[1] < CLEAR * CLEAR) continue;
+      if (!patchIsFlat(data, W, p)) continue;
+      core[p] = 255;
+      patches++;
+    }
+  }
+  if (patches < least) return { colors: [], core, W, H };
+
+  // Areas of nearly the same colour (the holes in R, A and B) are one colour.
+  const areas: { color: Rgb; pixels: Int32Array }[] = [];
+  const queue = new Int32Array(N);
+  for (let start = 0; start < N; start++) {
+    if (core[start] !== 255) continue;
+    let tail = 0;
+    core[start] = 0;
+    queue[tail++] = start;
+    for (let head = 0; head < tail; head++) {
+      const p = queue[head]!;
+      for (const q of [p - 1, p + 1, p - W, p + W]) {
+        if (core[q] !== 255) continue;
+        core[q] = 0;
+        queue[tail++] = q;
+      }
+    }
+    const pixels = queue.slice(0, tail);
+    const color = [0, 1, 2].map((c) => pixels.reduce((sum, p) => sum + data[p * 4 + c]!, 0) / tail);
+    const off = pixels.reduce((sum, p) => sum + Math.hypot(...color.map((v, c) => data[p * 4 + c]! - v)), 0) / tail;
+    if (off <= MAX_SPREAD) areas.push({ color, pixels });
+  }
+  areas.sort((a, b) => b.pixels.length - a.pixels.length);
+  const found: { color: Rgb; areas: Int32Array[]; size: number }[] = [];
+  for (const { color, pixels } of areas) {
+    let same = found.find((f) => Math.hypot(...f.color.map((v, c) => v - color[c]!)) < CLEAR);
+    if (!same) found.push((same = { color, areas: [], size: 0 }));
+    same.areas.push(pixels);
+    same.size += pixels.length;
+  }
+  const candidates = found.filter((f) => f.size >= least).slice(0, MAX_COLORS);
+
+  // What lies on either side: a colour of the logo, another candidate, or
+  // nothing (-1); null past the widest band there is.
+  const all = [...centres, ...candidates.map((f) => f.color)];
+  const nearestOf = nearestColor(data, all);
+  const side = (p: number, dx: number, dy: number, own: number): { at: number | null; steps: number } => {
+    let x = p % W;
+    let y = Math.floor(p / W);
+    for (let steps = 1; steps <= MAX_BAND; steps++) {
+      x += dx;
+      y += dy;
+      if (x < 0 || y < 0 || x >= W || y >= H) return { at: -1, steps };
+      const q = y * W + x;
+      if (data[q * 4 + 3]! < SOLID) return { at: -1, steps };
+      const [c, d] = nearestOf(q);
+      if (c !== own && d <= 36 * 36) return { at: c, steps };
+    }
+    return { at: null, steps: MAX_BAND };
+  };
+  const colors: Rgb[] = [];
+  candidates.forEach((f, n) => {
+    const own = centres.length + n;
+    // The whole area of the colour round each core, the rim along an edge too.
+    const pixels: number[] = [];
+    const take = (p: number) => {
+      core[p] = 255;
+      pixels.push(p);
+    };
+    for (const area of f.areas) for (const p of area) if (core[p] === 0) take(p);
+    for (let head = 0; head < pixels.length; head++) {
+      const p = pixels[head]!;
+      const x = p % W;
+      for (const q of [x > 0 ? p - 1 : -1, x < W - 1 ? p + 1 : -1, p - W, p + W]) {
+        if (q < 0 || q >= N || core[q] !== 0 || data[q * 4 + 3]! < SOLID) continue;
+        const [c, d] = nearestOf(q);
+        if (c === own && d <= 36 * 36) take(q);
+      }
+    }
+    const stride = Math.max(1, Math.floor(pixels.length / 20_000));
+    let seen = 0;
+    let detail = 0;
+    for (let k = 0; k < pixels.length; k += stride) {
+      // Across the area where it is narrowest.
+      let width = Infinity;
+      let alike = false;
+      for (const [dx, dy] of [[1, 0], [0, 1], [1, 1], [1, -1]] as const) {
+        const a = side(pixels[k]!, dx, dy, own);
+        const b = side(pixels[k]!, -dx, -dy, own);
+        const w = (a.steps + b.steps) * Math.hypot(dx, dy);
+        if (w >= width) continue;
+        width = w;
+        alike = a.at === b.at || w > MAX_BAND;
+      }
+      seen++;
+      if (alike) detail++;
+    }
+    const share = detail / seen;
+    const real = detail * stride >= least && (share >= MIN_DETAIL || (share >= MIN_LINEWORK && detail * stride >= N * LINEWORK));
+    if (real) colors.push(f.color);
+    for (const p of pixels) core[p] = real ? colors.length : 0;
+  });
+  return { colors, core, W, H };
+}
+
+/** Whether the 3 × 3 pixels around p are opaque and nearly one colour. */
+function patchIsFlat(data: Buffer, W: number, p: number): boolean {
+  const i = p * 4;
+  for (let dy = -W; dy <= W; dy += W) {
+    for (let dx = -1; dx <= 1; dx++) {
+      const j = (p + dy + dx) * 4;
+      if (data[j + 3]! < 250) return false;
+      const r = data[i]! - data[j]!;
+      const g = data[i + 1]! - data[j + 1]!;
+      const b = data[i + 2]! - data[j + 2]!;
+      if (r * r + g * g + b * b > 24 * 24) return false;
+    }
+  }
+  return true;
 }
 
 /** k-means++ with a fixed seed, so the same file gives the same colours. */
